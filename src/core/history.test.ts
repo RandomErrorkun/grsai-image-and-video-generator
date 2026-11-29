@@ -24,13 +24,14 @@ const ADDED_LATER = new Set([
   "last_frame",
   "ref_videos",
   "ref_video_options",
+  "result_filename",
   "thumbnail",
   "result_sha256",
 ]);
 const ALL_COLUMNS = [
   "id", "prompt", "model", "aspect_ratio", "image_size", "ref_images", "duration", "seed", "ref_audios",
-  "first_frame", "last_frame", "ref_videos", "ref_video_options", "status", "created_at", "result_path", "preview_url",
-  "thumbnail", "result_sha256", "failure_reason", "error_message", "updated_at",
+  "first_frame", "last_frame", "ref_videos", "ref_video_options", "status", "created_at", "result_path",
+  "result_filename", "preview_url", "thumbnail", "result_sha256", "failure_reason", "error_message", "updated_at",
 ];
 
 const realFiles: HistoryFiles = {
@@ -187,7 +188,11 @@ function historySuite(kit: ExecutorKit) {
       // 旧记录的 ref_images 可能是单个路径的 JSON 字符串
       await legacy.execute(
         "INSERT OR REPLACE INTO history_tasks (id, prompt, model, aspect_ratio, image_size, ref_images, status, created_at, result_path, preview_url, failure_reason, error_message, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ["old-1", "p", "nano-banana", "auto", "1K", JSON.stringify("C:\\pics\\a.png"), "succeeded", "2026-01-02 03:04:05", null, null, null, null, "2026-01-02 03:04:05"],
+        ["old-1", "p", "nano-banana", "auto", "1K", JSON.stringify("C:\\pics\\a.png"), "succeeded", "2026-01-02 03:04:05", "C:\\out\\grsai_2026-01-02-03-04-05.png", null, null, null, "2026-01-02 03:04:05"],
+      );
+      await legacy.execute(
+        "INSERT OR REPLACE INTO history_tasks (id, prompt, model, aspect_ratio, image_size, ref_images, status, created_at, result_path, preview_url, failure_reason, error_message, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ["old-2", "p2", "nano-banana", "auto", "1K", null, "failed", "2026-01-02 03:04:00", null, null, "Unknown", "err", "2026-01-02 03:04:00"],
       );
       legacy.close();
 
@@ -198,10 +203,12 @@ function historySuite(kit: ExecutorKit) {
       expect(columns.slice(13).map((column) => column.name)).toEqual([...ADDED_LATER]);
       expect(new Set(columns.map((column) => column.name))).toEqual(new Set(ALL_COLUMNS));
       const tasks = await store.getAllTasks();
-      expect(tasks).toHaveLength(1);
+      expect(tasks).toHaveLength(2);
       expect(tasks[0]).toMatchObject({
         id: "old-1",
         ref_images: "C:\\pics\\a.png",
+        result_path: "C:\\out\\grsai_2026-01-02-03-04-05.png",
+        result_filename: "grsai_2026-01-02-03-04-05.png",
         duration: null,
         seed: null,
         ref_audios: null,
@@ -210,6 +217,23 @@ function historySuite(kit: ExecutorKit) {
         ref_videos: null,
         ref_video_options: null,
       });
+      expect(tasks[1]).toMatchObject({
+        id: "old-2",
+        status: "failed",
+        result_path: null,
+        result_filename: null,
+      });
+      // 确认升级时已真正写回数据库列（不仅在 JS 层兜底）
+      const rawSucc = await executor.select<{ result_filename: string | null }>(
+        "SELECT * FROM history_tasks WHERE id = ?",
+        ["old-1"],
+      );
+      const rawFail = await executor.select<{ result_filename: string | null }>(
+        "SELECT * FROM history_tasks WHERE id = ?",
+        ["old-2"],
+      );
+      expect(rawSucc[0]?.result_filename).toBe("grsai_2026-01-02-03-04-05.png");
+      expect(rawFail[0]?.result_filename).toBeNull();
       executor.close();
     });
   });
@@ -239,6 +263,7 @@ function historySuite(kit: ExecutorKit) {
         created_at: created,
         updated_at: created,
         result_path: null,
+        result_filename: null,
         preview_url: null,
         last_frame: null,
         ref_videos: ["C:\\in\\clip.mp4"],
@@ -253,6 +278,7 @@ function historySuite(kit: ExecutorKit) {
       });
       expect(updated).toMatchObject({
         status: "failed",
+        result_filename: null,
         failure_reason: "output_moderation",
         error_message: "nope",
         updated_at: failedAt,
@@ -276,6 +302,7 @@ function historySuite(kit: ExecutorKit) {
         failure_reason: "output_moderation",
         error_message: "nope",
         result_path: "C:\\out\\grsai_x.png",
+        result_filename: "grsai_x.png",
         preview_url: "https://cdn/x.png",
       });
 

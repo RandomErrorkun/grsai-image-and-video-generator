@@ -6,6 +6,7 @@
  * - 结果落盘时同步计算 SHA-256 存入 history_tasks.result_sha256；点击打开历史结果前先校验文件存在且哈希一致，
  *   防止原文件被删后被同名文件冒名顶替。
  */
+import { inspectResultFileTaskHash } from "../core/hash";
 import type { HistoryTask } from "../core/history";
 import { isVideoResult } from "../pages/historyView";
 import { platform } from "../platform";
@@ -168,7 +169,7 @@ export async function computeResultArtifacts(path: string): Promise<ResultArtifa
  * - 文件存在且校验通过（或老记录尚无哈希）-> ok（老记录带 needsBackfill: true）
  */
 export async function verifyHistoryResultFile(
-  task: Pick<HistoryTask, "result_path" | "result_sha256">,
+  task: Pick<HistoryTask, "result_path" | "result_sha256"> & { id?: string },
   deps: VerifyFileDeps = {
     allowPath: (p) => platform.media.allow([p]),
     exists: (p) => platform.fs.exists(p),
@@ -184,6 +185,11 @@ export async function verifyHistoryResultFile(
   }
   const exists = await deps.exists(path).catch(() => false);
   if (!exists) return { ok: false, reason: "missing" };
+
+  // 新命名带 16 位任务 ID 哈希：若末尾哈希与当前 taskId 不一致，说明路径指向了别的任务产物
+  if (task.id && inspectResultFileTaskHash(path, task.id) === "mismatch") {
+    return { ok: false, reason: "mismatch" };
+  }
 
   if (task.result_sha256) {
     const actual = await deps.sha256(path).catch(() => null);

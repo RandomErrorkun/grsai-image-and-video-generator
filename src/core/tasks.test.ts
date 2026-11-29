@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { createMemoryFs } from "../platform/memoryFs";
 import type { HttpRequest, HttpOutcome } from "./api";
 import { createPathTools } from "./paths";
+import { taskIdHash } from "./hash";
 import {
   TaskScheduler,
+  deterministicResultStem,
   extensionForUrl,
   resultFileStem,
   type TaskDeps,
@@ -16,6 +18,7 @@ const DATA_DIR = "C:\\data";
 const OUTPUT = `${DATA_DIR}\\output`;
 const FILE_TIME = "2026-11-24-23-05-07";
 const SERVER_ID = "srv-1";
+const SERVER_HASH = taskIdHash(SERVER_ID);
 
 const outFile = (name: string) => `${OUTPUT}\\${name}`;
 
@@ -157,7 +160,7 @@ describe("task lifecycle", () => {
       { type: "submitted", taskId: SERVER_ID },
       { type: "progress", progress: 10, status: "running" },
       { type: "progress", progress: 100, status: "succeeded" },
-      { type: "succeeded", resultPath: outFile(`grsai_${FILE_TIME}.png`) },
+      { type: "succeeded", resultPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`) },
     ]);
     // 两次轮询之间等了一个间隔
     expect(h.state.slept).toBe(2000);
@@ -171,10 +174,12 @@ describe("task lifecycle", () => {
       connectTimeoutSecs: 30,
       readTimeoutSecs: 30,
     });
-    expect(h.state.downloads).toEqual([{ url: "https://cdn/x.png", destPath: outFile(`grsai_${FILE_TIME}.png`) }]);
+    expect(h.state.downloads).toEqual([
+      { url: "https://cdn/x.png", destPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`) },
+    ]);
     expect(h.rows.get(SERVER_ID)).toMatchObject({
       status: "succeeded",
-      resultPath: outFile(`grsai_${FILE_TIME}.png`),
+      resultPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`),
       previewUrl: "https://cdn/x.png",
       refImages: ["https://ex/ref.png"],
     });
@@ -262,45 +267,47 @@ describe("result file names", () => {
         ]),
       );
     const events = await h.run();
-    expect(last(events)).toEqual({ type: "succeeded", resultPath: outFile(`grsai_${FILE_TIME}_1.jpg`) });
+    expect(last(events)).toEqual({ type: "succeeded", resultPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.jpg`) });
     expect(h.state.downloads.map((entry) => entry.destPath)).toEqual([
-      outFile(`grsai_${FILE_TIME}_1.jpg`),
-      outFile(`grsai_${FILE_TIME}_2.webp`),
-      outFile(`grsai_${FILE_TIME}_3.png`),
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.jpg`),
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_2.webp`),
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_3.png`),
     ]);
 
     const video = harness();
     video.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/v.binary?token=.mp4" }]));
     await video.run({ model: "wan-3.0" });
-    expect(video.state.downloads[0].destPath).toBe(outFile(`grsai_${FILE_TIME}.mp4`));
+    expect(video.state.downloads[0].destPath).toBe(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.mp4`));
   });
 
-  it("numbers multiple results without checking for clashes", async () => {
+  it("avoids clashes for multi-result tasks when a target file already exists", async () => {
     const h = harness();
-    await h.fs.write(outFile(`grsai_${FILE_TIME}_1.png`), new Uint8Array([9]));
+    await h.fs.write(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.png`), new Uint8Array([9]));
     h.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/a.png" }, { url: "https://cdn/b.png" }]));
     await h.run();
     expect(h.state.downloads.map((entry) => entry.destPath)).toEqual([
-      outFile(`grsai_${FILE_TIME}_1.png`),
-      outFile(`grsai_${FILE_TIME}_2.png`),
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1_1.png`),
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_2.png`),
     ]);
   });
 
   it("adds a counter to a single result whose name is already taken", async () => {
     const h = harness();
-    await h.fs.write(outFile(`grsai_${FILE_TIME}.png`), new Uint8Array([9]));
-    await h.fs.write(outFile(`grsai_${FILE_TIME}_1.png`), new Uint8Array([9]));
+    await h.fs.write(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`), new Uint8Array([9]));
+    await h.fs.write(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.png`), new Uint8Array([9]));
     h.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/a.png" }]));
     await h.run();
-    expect(h.state.downloads[0].destPath).toBe(outFile(`grsai_${FILE_TIME}_2.png`));
+    expect(h.state.downloads[0].destPath).toBe(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_2.png`));
   });
 
   it("uses the prefix and output folder the caller gives it", async () => {
     const h = harness();
     h.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/a.png" }]));
-    // 漫画页传入的前缀自带 grsai_，源项目里结果文件是双前缀，这里保持一致
+    // 漫画页传入的前缀自带 grsai_，源项目里结果文件是双前缀，这里保持一致并附带任务 ID 短哈希
     await h.run({ filenamePrefix: " grsai_page_01 ", outputDir: "C:\\data\\output\\Demo\\pages" });
-    expect(h.state.downloads[0].destPath).toBe(`C:\\data\\output\\Demo\\pages\\grsai_grsai_page_01_${FILE_TIME}.png`);
+    expect(h.state.downloads[0].destPath).toBe(
+      `C:\\data\\output\\Demo\\pages\\grsai_grsai_page_01_${FILE_TIME}_${SERVER_HASH}.png`,
+    );
     expect(await h.fs.isDir("C:\\data\\output\\Demo\\pages")).toBe(true);
   });
 
@@ -312,10 +319,73 @@ describe("result file names", () => {
     expect(await h.fs.isDir(OUTPUT)).toBe(true);
   });
 
+  it("never collides when two concurrent tasks finish in the same second before files hit disk", async () => {
+    const h = harness({ submitConcurrency: 2 });
+    const idA = "3-7f8ec7a1-e753-4cac-98f5-4f40ca2a5ef3";
+    const idB = "15-d79a87ab-3c2b-4ccb-85fb-1e896981c68a";
+    const gateA = deferred<HttpOutcome>();
+    const gateB = deferred<HttpOutcome>();
+
+    // 模拟真实下载：两个下载同时处于 .part 阶段（目标文件在磁盘上尚不存在）
+    h.scripts.download = async (url, destPath) => {
+      const outcome = url.includes("img-a") ? await gateA.promise : await gateB.promise;
+      await h.fs.write(destPath, new Uint8Array([1, 2, 3]));
+      return outcome;
+    };
+
+    const baseSpec: TaskSpec = { prompt: "p", model: "nano-banana-pro", aspectRatio: "1:1", imageSize: "1K" };
+    const pA = h.scheduler.downloadResults(baseSpec, idA, { results: [{ url: "https://cdn/img-a.png" }] });
+    const pB = h.scheduler.downloadResults(baseSpec, idB, { results: [{ url: "https://cdn/img-b.png" }] });
+    await flush();
+
+    // 两者在同一秒内拿到各自不同的哈希文件名
+    expect(h.state.downloads).toHaveLength(2);
+    expect(h.state.downloads[0].destPath).toBe(outFile(`grsai_${FILE_TIME}_${taskIdHash(idA)}.png`));
+    expect(h.state.downloads[1].destPath).toBe(outFile(`grsai_${FILE_TIME}_${taskIdHash(idB)}.png`));
+
+    gateB.resolve(responded(200, ""));
+    gateA.resolve(responded(200, ""));
+    const [resA, resB] = await Promise.all([pA, pB]);
+    expect(resA).toMatchObject({ ok: true, resultPath: outFile(`grsai_${FILE_TIME}_${taskIdHash(idA)}.png`) });
+    expect(resB).toMatchObject({ ok: true, resultPath: outFile(`grsai_${FILE_TIME}_${taskIdHash(idB)}.png`) });
+  });
+
+  it("reserves in-flight paths so even identical taskId concurrent downloads never clobber each other", async () => {
+    const h = harness();
+    const gate1 = deferred<HttpOutcome>();
+    const gate2 = deferred<HttpOutcome>();
+    let calls = 0;
+
+    h.scripts.download = async (_url, destPath) => {
+      calls += 1;
+      const outcome = calls === 1 ? await gate1.promise : await gate2.promise;
+      await h.fs.write(destPath, new Uint8Array([calls]));
+      return outcome;
+    };
+
+    const baseSpec: TaskSpec = { prompt: "p", model: "nano-banana-pro", aspectRatio: "1:1", imageSize: "1K" };
+    const p1 = h.scheduler.downloadResults(baseSpec, SERVER_ID, { results: [{ url: "https://cdn/1.png" }] });
+    const p2 = h.scheduler.downloadResults(baseSpec, SERVER_ID, { results: [{ url: "https://cdn/2.png" }] });
+    await flush();
+
+    // 在途预占锁确保第二个下载不会选到同一路径
+    expect(h.state.downloads.map((d) => d.destPath)).toEqual([
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`),
+      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.png`),
+    ]);
+
+    gate1.resolve(responded(200, ""));
+    gate2.resolve(responded(200, ""));
+    await Promise.all([p1, p2]);
+  });
+
   it("exposes the naming helpers", () => {
     expect(resultFileStem("", FILE_TIME)).toBe(`grsai_${FILE_TIME}`);
     expect(resultFileStem(undefined, FILE_TIME)).toBe(`grsai_${FILE_TIME}`);
     expect(resultFileStem("  page_2 ", FILE_TIME)).toBe(`grsai_page_2_${FILE_TIME}`);
+    expect(resultFileStem("", FILE_TIME, SERVER_ID)).toBe(`grsai_${FILE_TIME}_${SERVER_HASH}`);
+    expect(resultFileStem("  page_2 ", FILE_TIME, SERVER_ID)).toBe(`grsai_page_2_${FILE_TIME}_${SERVER_HASH}`);
+    expect(deterministicResultStem("2026-11-30 04:20:00", SERVER_ID)).toBe(`grsai_2026-11-30-04-20-00_${SERVER_HASH}`);
     expect(extensionForUrl("https://x/a.png?x=.mp4", "png")).toBe("png");
     expect(extensionForUrl(undefined, "mp4")).toBe("mp4");
   });

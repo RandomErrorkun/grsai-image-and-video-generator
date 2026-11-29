@@ -79,7 +79,7 @@ async function readClipboardImage(): Promise<string | null> {
     const png = await encodePng(await image.rgba(), width, height);
     const inputDir = paths.join(dataDir, "input");
     await mkdir(inputDir, { recursive: true });
-    const target = paths.join(inputDir, `grsai_clipboard_${Math.floor(Date.now() / 1000)}.png`);
+    const target = paths.join(inputDir, `grsai_clipboard_${Date.now()}.png`);
     await writeFile(target, png);
     diag(`clipboard: bitmap ${width}x${height} saved to ${target}`);
     return target;

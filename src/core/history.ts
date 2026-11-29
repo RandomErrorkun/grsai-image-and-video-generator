@@ -5,6 +5,7 @@
  * 全部 SQL 都集中在这个文件里，通过 SqlExecutor 执行；测试时换成 node:sqlite。
  */
 import type { VideoReferenceOption } from "./api";
+import { extractFileName } from "./hash";
 import { formatLocalTime } from "./py";
 
 export const HISTORY_DB_FILE = "grsai_history.db";
@@ -45,6 +46,8 @@ export interface HistoryTask {
   status: string;
   created_at: string;
   result_path: string | null;
+  /** 成功任务生成的结果文件名（非成功任务为 null）。 */
+  result_filename: string | null;
   preview_url: string | null;
   /** 缓存在库里的低画质方形缩略图（data:image/webp|jpeg;base64,...），原文件删/移后仍可预览参考。 */
   thumbnail: string | null;
@@ -73,6 +76,7 @@ export interface NewTaskInput {
 
 export interface TaskUpdate {
   resultPath?: string | null;
+  resultFilename?: string | null;
   previewUrl?: string | null;
   thumbnail?: string | null;
   resultSha256?: string | null;
@@ -163,6 +167,7 @@ const CREATE_TABLE = `CREATE TABLE IF NOT EXISTS history_tasks (
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
     result_path TEXT,
+    result_filename TEXT,
     preview_url TEXT,
     thumbnail TEXT,
     result_sha256 TEXT,
@@ -180,6 +185,7 @@ const OPTIONAL_COLUMNS: ReadonlyArray<readonly [name: string, declaration: strin
   ["last_frame", "TEXT"],
   ["ref_videos", "TEXT"],
   ["ref_video_options", "TEXT"],
+  ["result_filename", "TEXT"],
   ["thumbnail", "TEXT"],
   ["result_sha256", "TEXT"],
 ];
@@ -213,9 +219,9 @@ const INSERT_USAGE_IGNORE = `INSERT OR IGNORE INTO usage_events (
 const INSERT_TASK = `INSERT OR REPLACE INTO history_tasks (
     id, prompt, model, aspect_ratio, image_size, ref_images,
     duration, seed, ref_audios, first_frame, last_frame, ref_videos, ref_video_options,
-    status, created_at, result_path, preview_url, thumbnail, result_sha256,
+    status, created_at, result_path, result_filename, preview_url, thumbnail, result_sha256,
     failure_reason, error_message, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 const ORDER_BY = "ORDER BY created_at DESC, id DESC";
 
@@ -236,8 +242,11 @@ function deserializeJson(value: unknown): unknown {
 }
 
 function toTask(row: StoredTask): HistoryTask {
+  const resultFilename =
+    row.status === "succeeded" ? (optionalText(row.result_filename) ?? extractFileName(row.result_path)) : null;
   return {
     ...row,
+    result_filename: resultFilename,
     ref_images: deserializeJson(row.ref_images) as HistoryTask["ref_images"],
     ref_audios: deserializeJson(row.ref_audios) as string[] | null,
     ref_videos: deserializeJson(row.ref_videos) as string[] | null,
@@ -271,9 +280,22 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
       await db.execute(CREATE_TABLE);
       const columns = await db.select<{ name: string }>("PRAGMA table_info(history_tasks)");
       const existing = new Set(columns.map((column) => column.name));
+      const addedResultFilename = !existing.has("result_filename");
       for (const [column, declaration] of OPTIONAL_COLUMNS) {
         if (!existing.has(column)) {
           await db.execute(`ALTER TABLE history_tasks ADD COLUMN ${column} ${declaration}`);
+        }
+      }
+      // 从旧版本数据库升级并首次补齐 result_filename 列时，一次性为已有的 succeeded 记录回填纯文件名；
+      // running / failed / violation 保持 NULL。
+      if (addedResultFilename) {
+        const rows = await db.select<StoredTask>(`SELECT * FROM history_tasks ${ORDER_BY}`);
+        for (const row of rows) {
+          if (row.status !== "succeeded") continue;
+          const fileName = extractFileName(row.result_path);
+          if (fileName) {
+            await db.execute("UPDATE history_tasks SET result_filename = ? WHERE id = ?", [fileName, row.id]);
+          }
         }
       }
       await db.execute(CREATE_INDEX);
@@ -304,6 +326,12 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
         if (typeof task !== "object" || task === null || Array.isArray(task)) continue;
         const record = task as Record<string, unknown>;
         if (!record.id) continue;
+        const legacyStatus = record.status ?? "running";
+        const legacyResultPath = optionalText(record.result_path);
+        const legacyFilename =
+          legacyStatus === "succeeded"
+            ? (optionalText(record.result_filename) ?? extractFileName(legacyResultPath))
+            : null;
         await db.execute(INSERT_TASK, [
           record.id,
           record.prompt ?? "",
@@ -318,9 +346,10 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
           null,
           null,
           null,
-          record.status ?? "running",
+          legacyStatus,
           record.created_at || timestamp(),
-          optionalText(record.result_path),
+          legacyResultPath,
+          legacyFilename,
           optionalText(record.preview_url),
           optionalText(record.thumbnail),
           optionalText(record.result_sha256),
@@ -369,6 +398,7 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
         null,
         null,
         null,
+        null,
         createdAt,
       ]);
       return {
@@ -388,6 +418,7 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
         status: "running",
         created_at: createdAt,
         result_path: null,
+        result_filename: null,
         preview_url: null,
         thumbnail: null,
         result_sha256: null,
@@ -412,8 +443,11 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
       const fields: string[] = ["status = ?", "updated_at = ?"];
       const params: unknown[] = [status, timestamp()];
       // 与源项目一致：空值不覆盖已有内容；显式指定 clearFailure 时把失败原因清为 null
+      const resolvedFilename =
+        update.resultFilename ?? (status === "succeeded" && update.resultPath ? extractFileName(update.resultPath) : undefined);
       for (const [column, value] of [
         ["result_path", update.resultPath],
+        ["result_filename", resolvedFilename],
         ["preview_url", update.previewUrl],
         ["thumbnail", update.thumbnail],
         ["result_sha256", update.resultSha256],

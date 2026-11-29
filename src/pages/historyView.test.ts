@@ -14,6 +14,7 @@ import {
   modelLine,
   pageCount,
   pageSizeOf,
+  resultFileName,
   statusTone,
 } from "./historyView";
 
@@ -35,6 +36,7 @@ function task(overrides: Partial<HistoryTask> = {}): HistoryTask {
     status: "succeeded",
     created_at: "2026-11-25 01:21:29",
     result_path: null,
+    result_filename: null,
     preview_url: null,
     thumbnail: null,
     result_sha256: null,
@@ -123,6 +125,21 @@ describe("hasResult", () => {
     expect(hasResult(task({ status: "succeeded", result_path: null }))).toBe(false);
     expect(hasResult(task({ status: "succeeded", result_path: "" }))).toBe(false);
     expect(hasResult(task({ status: "failed", result_path: path }))).toBe(false);
+  });
+});
+
+describe("resultFileName", () => {
+  it("succeeded 返回文件名（优先 result_filename，回退路径提取），非成功状态返回 null", () => {
+    expect(
+      resultFileName(task({ status: "succeeded", result_filename: "grsai_2026-11-30-04-20-00_0123456789abcdef.png" })),
+    ).toBe("grsai_2026-11-30-04-20-00_0123456789abcdef.png");
+    expect(
+      resultFileName(task({ status: "succeeded", result_path: "C:\\out\\grsai_2026-11-30-04-20-00_0123456789abcdef.png" })),
+    ).toBe("grsai_2026-11-30-04-20-00_0123456789abcdef.png");
+    expect(resultFileName(task({ status: "succeeded", result_path: null, result_filename: null }))).toBeNull();
+    expect(resultFileName(task({ status: "running", result_path: "C:\\out\\a.png", result_filename: "a.png" }))).toBeNull();
+    expect(resultFileName(task({ status: "failed", result_path: "C:\\out\\a.png", result_filename: "a.png" }))).toBeNull();
+    expect(resultFileName(task({ status: "violation", result_path: "C:\\out\\a.png", result_filename: "a.png" }))).toBeNull();
   });
 });
 

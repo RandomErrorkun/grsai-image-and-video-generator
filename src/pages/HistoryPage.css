@@ -250,15 +250,35 @@
 }
 
 .history-item__model,
-.history-item__time {
+.history-item__time,
+.history-item__filename {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.history-item__meta {
+  gap: 6px;
+}
+
 .history-item__time {
+  flex: none;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.history-item__sep {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.history-item__filename {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, Consolas, "Cascadia Mono", monospace);
+  font-size: 11.5px;
 }
 
 .history-item__side {

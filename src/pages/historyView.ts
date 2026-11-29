@@ -3,6 +3,7 @@
  * 不依赖 React 和平台层，可以直接单测。
  */
 import { DEFAULT_CONFIG } from "../core/config";
+import { extractFileName } from "../core/hash";
 import type { HistoryTask } from "../core/history";
 import { pyStr } from "../core/py";
 
@@ -50,6 +51,18 @@ export function clampPage(page: number, pages: number): number {
 /** 结果还在才有缩略图和「打开文件夹」：只看状态和有没有路径，文件在不在另外再查。 */
 export function hasResult(task: HistoryTask): boolean {
   return task.status === "succeeded" && Boolean(task.result_path);
+}
+
+/**
+ * 历史记录的结果文件名：
+ * - succeeded 且有文件名/路径时返回纯文件名；
+ * - running / failed / violation 或无结果文件时返回 null（界面统一显示 Null）。
+ */
+export function resultFileName(
+  task: Pick<HistoryTask, "status" | "result_path" | "result_filename">,
+): string | null {
+  if (task.status !== "succeeded") return null;
+  return task.result_filename || extractFileName(task.result_path);
 }
 
 /** 卡片第二行。与源项目一样写死英文；视频任务再带时长。 */

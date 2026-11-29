@@ -58,6 +58,7 @@ import {
   modelLine,
   pageCount,
   pageSizeOf,
+  resultFileName,
   statusTone,
   type ClearKind,
   type StatusTone,
@@ -80,6 +81,7 @@ function DetailRow({ label, children, tone }: { label: string; children: ReactNo
 
 function DetailsContent({ task }: { task: HistoryTask }) {
   const error = errorPreview(task.error_message);
+  const fileName = resultFileName(task);
   return (
     <>
       <section className="history-details__section">
@@ -103,6 +105,11 @@ function DetailsContent({ task }: { task: HistoryTask }) {
         <DetailRow label="Created At:">{pyStr(task.created_at)}</DetailRow>
         <DetailRow label="Task ID:">
           <span className="history-details__mono">{task.id}</span>
+        </DetailRow>
+        <DetailRow label="Result File:">
+          <span className="history-details__mono" title={fileName && task.result_path ? task.result_path : undefined}>
+            {fileName ?? "Null"}
+          </span>
         </DetailRow>
       </section>
       {/* 与源项目一致：只有失败任务列出错误信息，违规任务不列 */}
@@ -307,6 +314,7 @@ function HistoryItem({
 }: HistoryItemProps) {
   const t = useTr();
   const path = task.result_path;
+  const fileName = resultFileName(task);
   const result = hasResult(task);
   const showThumb = Boolean(task.thumbnail) || result;
   const tone = statusTone(task.status);
@@ -344,8 +352,12 @@ function HistoryItem({
         <span className="history-item__line">
           <span className="history-item__model">{modelLine(task)}</span>
         </span>
-        <span className="history-item__line">
+        <span className="history-item__line history-item__meta">
           <span className="history-item__time">{task.created_at}</span>
+          <span className="history-item__sep" aria-hidden="true">·</span>
+          <span className="history-item__filename" title={fileName ? (path ?? fileName) : "Null"}>
+            {fileName ?? "Null"}
+          </span>
         </span>
       </div>
       <div className="history-item__side">

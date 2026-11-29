@@ -22,6 +22,7 @@ import {
   type LocalFiles,
 } from "./api";
 import type { HistoryStore } from "./history";
+import { taskIdHash } from "./hash";
 import { VIDEO_MODEL_SET } from "./modelCatalog";
 import { formatFileTime, pyInt, pyStr } from "./py";
 
@@ -137,20 +138,29 @@ export function extensionForUrl(url: unknown, defaultExt: string): string {
   return defaultExt;
 }
 
-/** 结果文件去掉序号和扩展名的那部分：grsai_<时间戳>，有前缀时是 grsai_<前缀>_<时间戳>。 */
-export function resultFileStem(prefix: string | null | undefined, timestamp: string): string {
+/**
+ * 结果文件去掉序号和扩展名的主名：
+ * - 带任务 ID：`grsai_<时间戳>_<16位小写哈希>`（有前缀时为 `grsai_<前缀>_<时间戳>_<16位小写哈希>`）
+ * - 未传任务 ID：`grsai_<时间戳>`（有前缀时为 `grsai_<前缀>_<时间戳>`）
+ */
+export function resultFileStem(
+  prefix: string | null | undefined,
+  timestamp: string,
+  taskId?: string | null,
+): string {
   const cleaned = (prefix ?? "").trim();
-  return cleaned ? `grsai_${cleaned}_${timestamp}` : `grsai_${timestamp}`;
+  const suffix = taskId && taskId.trim() ? `_${taskIdHash(taskId)}` : "";
+  return cleaned ? `grsai_${cleaned}_${timestamp}${suffix}` : `grsai_${timestamp}${suffix}`;
 }
 
 /**
- * 为某个历史任务生成唯一且确定的文件主名（不含扩展名），格式符合 grsai_* 约定：
+ * 为某个历史任务生成唯一且确定的文件主名（不含扩展名），格式与正常下载统一为 `grsai_<时间戳>_<16位小写哈希>`：
  * 同一任务多次点击「再获取」始终映射到同一路径，不会产生重复副本。
  */
 export function deterministicResultStem(createdAt: string | null | undefined, taskId: string): string {
   const stamp = (createdAt ?? "").trim().replace(/[\s:]+/g, "-").replace(/[^0-9A-Za-z_-]/g, "");
-  const safeId = taskId.replace(/[^0-9A-Za-z_-]/g, "").slice(0, 16) || "task";
-  return stamp ? `grsai_${stamp}_${safeId}` : `grsai_${safeId}`;
+  const hash = taskIdHash(taskId);
+  return stamp ? `grsai_${stamp}_${hash}` : `grsai_${hash}`;
 }
 
 /** 提交并发闸：超过上限的提交严格按先来后到排队，释放槽位时精确唤醒需要补位的任务，避免惊群。 */
@@ -192,6 +202,9 @@ export class TaskScheduler {
   private readonly running = new Map<number, CancellationToken>();
   private readonly gate: SubmissionGate;
   private readonly deps: TaskDeps;
+  /** 正在下载中的目标路径集合（小写归一化），防止并发任务在 .part 尚未落盘前选中同一路径。 */
+  private readonly reservedPaths = new Set<string>();
+  private pathLock: Promise<void> = Promise.resolve();
 
   constructor(deps: TaskDeps, options: TaskSchedulerOptions = {}) {
     this.deps = deps;
@@ -458,15 +471,41 @@ export class TaskScheduler {
     }
   }
 
-  /** 多结果按序号命名，不查重；单结果和别的任务撞名时追加计数。 */
-  private async resolveResultPath(outputDir: string, baseStem: string, ext: string, index: number, total: number) {
-    const { join, exists } = this.deps.files;
-    if (total > 1) return join(outputDir, `${baseStem}_${index + 1}.${ext}`);
-    const plain = join(outputDir, `${baseStem}.${ext}`);
-    if (!(await exists(plain))) return plain;
-    let counter = 1;
-    while (await exists(join(outputDir, `${baseStem}_${counter}.${ext}`))) counter += 1;
-    return join(outputDir, `${baseStem}_${counter}.${ext}`);
+  private withPathLock<T>(work: () => Promise<T>): Promise<T> {
+    const prev = this.pathLock;
+    let release!: () => void;
+    this.pathLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(work).finally(() => release());
+  }
+
+  /**
+   * 串行检查并预占结果文件路径：同时规避磁盘已存在文件与并发在途下载的 TOCTOU 竞态。
+   * 单结果默认 `<baseStem>.<ext>`，多结果默认 `<baseStem>_<index+1>.<ext>`，撞名时追加 `_1/_2...`。
+   */
+  private reserveResultPath(
+    outputDir: string,
+    baseStem: string,
+    ext: string,
+    index: number,
+    total: number,
+  ): Promise<string> {
+    return this.withPathLock(async () => {
+      const { join, exists } = this.deps.files;
+      const stem = total > 1 ? `${baseStem}_${index + 1}` : baseStem;
+      const isTaken = async (candidate: string): Promise<boolean> =>
+        this.reservedPaths.has(candidate.toLowerCase()) || (await exists(candidate));
+
+      let candidate = join(outputDir, `${stem}.${ext}`);
+      if (await isTaken(candidate)) {
+        let counter = 1;
+        while (await isTaken(join(outputDir, `${stem}_${counter}.${ext}`))) counter += 1;
+        candidate = join(outputDir, `${stem}_${counter}.${ext}`);
+      }
+      this.reservedPaths.add(candidate.toLowerCase());
+      return candidate;
+    });
   }
 
   /**
@@ -512,6 +551,7 @@ export class TaskScheduler {
       }
       const imgUrl = (result as Record<string, unknown>).url;
       if (!imgUrl) continue;
+      let reservedPath: string | null = null;
       try {
         const defaultExt = VIDEO_MODEL_SET.has(spec.model) ? "mp4" : "png";
         const ext = extensionForUrl(imgUrl, defaultExt);
@@ -522,18 +562,41 @@ export class TaskScheduler {
         if (!(await this.deps.files.exists(outputDir))) await this.deps.files.makeDirs(outputDir);
         let filepath: string;
         if (spec.deterministicStem) {
-          const filename = results.length > 1 ? `${spec.deterministicStem}_${index + 1}.${ext}` : `${spec.deterministicStem}.${ext}`;
-          filepath = this.deps.files.join(outputDir, filename);
-          if (await this.deps.files.exists(filepath)) {
+          const stem = results.length > 1 ? `${spec.deterministicStem}_${index + 1}` : spec.deterministicStem;
+          const picked = await this.withPathLock(async () => {
+            const { join, exists } = this.deps.files;
+            const candidate = join(outputDir, `${stem}.${ext}`);
+            if (await exists(candidate)) {
+              return { filepath: candidate, reused: true };
+            }
+            if (!this.reservedPaths.has(candidate.toLowerCase())) {
+              this.reservedPaths.add(candidate.toLowerCase());
+              return { filepath: candidate, reused: false };
+            }
+            let counter = 1;
+            while (
+              this.reservedPaths.has(join(outputDir, `${stem}_${counter}.${ext}`).toLowerCase()) ||
+              (await exists(join(outputDir, `${stem}_${counter}.${ext}`)))
+            ) {
+              counter += 1;
+            }
+            const fallback = join(outputDir, `${stem}_${counter}.${ext}`);
+            this.reservedPaths.add(fallback.toLowerCase());
+            return { filepath: fallback, reused: false };
+          });
+          filepath = picked.filepath;
+          if (picked.reused) {
             downloaded.push(filepath);
             reusedAny = true;
             if (index === 0) firstFile = filepath;
             continue;
           }
+          reservedPath = filepath;
         } else {
           const timestamp = formatFileTime(this.now());
-          const baseStem = resultFileStem(spec.filenamePrefix, timestamp);
-          filepath = await this.resolveResultPath(outputDir, baseStem, ext, index, results.length);
+          const baseStem = resultFileStem(spec.filenamePrefix, timestamp, taskId);
+          filepath = await this.reserveResultPath(outputDir, baseStem, ext, index, results.length);
+          reservedPath = filepath;
         }
         const outcome = await this.deps.http.download(pyStr(imgUrl), filepath);
         const succeeded =
@@ -545,6 +608,8 @@ export class TaskScheduler {
         if (index === 0) firstFile = filepath;
       } catch (error) {
         this.deps.log?.(`[TaskScheduler] Download error for result ${index}: ${errorText(error)}`);
+      } finally {
+        if (reservedPath) this.reservedPaths.delete(reservedPath.toLowerCase());
       }
     }
 

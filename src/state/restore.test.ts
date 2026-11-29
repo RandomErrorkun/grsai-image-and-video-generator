@@ -20,6 +20,7 @@ const task = (model: string): HistoryTask => ({
   status: "succeeded",
   created_at: "2026-11-25 01:21:29",
   result_path: null,
+  result_filename: null,
   preview_url: null,
   thumbnail: null,
   result_sha256: null,

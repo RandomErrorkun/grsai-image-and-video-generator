@@ -576,6 +576,22 @@ describe("history refetch & multi-restart resume", () => {
     expect(
       await verifyHistoryResultFile({ result_path: filePath, result_sha256: realHash }, deps),
     ).toEqual({ ok: false, reason: "missing" });
+
+    // 5. 新命名带 16 位任务 ID 哈希：若文件名归属另一任务，即使内容无记录哈希也直接报 mismatch
+    const otherTaskPath = `${OUTPUT}\\${deterministicResultStem("2026-11-30 04:20:00", "3-7f8ec7a1-e753-4cac-98f5-4f40ca2a5ef3")}.png`;
+    await fs.write(otherTaskPath, new Uint8Array([1, 2, 3]));
+    expect(
+      await verifyHistoryResultFile(
+        { id: "15-d79a87ab-3c2b-4ccb-85fb-1e896981c68a", result_path: otherTaskPath, result_sha256: null },
+        deps,
+      ),
+    ).toEqual({ ok: false, reason: "mismatch" });
+    expect(
+      await verifyHistoryResultFile(
+        { id: "3-7f8ec7a1-e753-4cac-98f5-4f40ca2a5ef3", result_path: otherTaskPath, result_sha256: null },
+        deps,
+      ),
+    ).toEqual({ ok: true, path: otherTaskPath, needsBackfill: true });
   });
 
   it("handles manual Succeeded re-fetch rules (2.2.1 checksum/size compare, 2.2.2 missing redownload, 2.2.3/2.2.4 expired, 2.2.5 batch skip)", async () => {
@@ -680,5 +696,58 @@ describe("history refetch & multi-restart resume", () => {
       kind: "expired_unchanged",
     });
     expect(await env.fs.read(truncPath)).toEqual(completeBytes);
+  });
+
+  it("recovers a collided Succeeded task into its own hashed filename without touching the other task's larger file", async () => {
+    const env = await setup("collided-recovery.db");
+    await env.fs.makeDirs(OUTPUT);
+    const { refetcher } = env.makeSession();
+
+    const idA = "3-7f8ec7a1-e753-4cac-98f5-4f40ca2a5ef3";
+    const idB = "15-d79a87ab-3c2b-4ccb-85fb-1e896981c68a";
+    const bytesA = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]); // 12 bytes (较大)
+    const bytesB = new Uint8Array([7, 8, 9, 10]); // 4 bytes (小于 A)
+
+    // 模拟旧版撞车现场：A 与 B 的 result_path 都指向同一旧文件名，磁盘上目前是 A 的内容，而 B 的 result_sha256 记录的是 B
+    const sharedPath = `${OUTPUT}\\grsai_2026-11-30-03-55-12.png`;
+    await env.fs.write(sharedPath, bytesB);
+    const shaB = await env.fs.sha256(sharedPath);
+    await env.fs.write(sharedPath, bytesA);
+    const shaA = await env.fs.sha256(sharedPath);
+
+    await env.history.addTask({ id: idA, prompt: "img A", model: "nano-banana-pro", aspectRatio: "1:1", imageSize: "1K" });
+    await env.history.updateTask(idA, "succeeded", { resultPath: sharedPath, resultSha256: shaA });
+    const rowB = await env.history.addTask({
+      id: idB,
+      prompt: "img B",
+      model: "nano-banana-pro",
+      aspectRatio: "1:1",
+      imageSize: "1K",
+    });
+    await env.history.updateTask(idB, "succeeded", { resultPath: sharedPath, resultSha256: shaB });
+
+    env.setQuery(async (id) =>
+      responded(200, { id, status: "succeeded", progress: 100, results: [{ url: `https://cdn.example/${id}.png` }] }),
+    );
+    env.setDownload(async (_url, dest) => {
+      await env.fs.write(dest, bytesB);
+      return responded(200, "");
+    });
+
+    const expectedBPath = `${OUTPUT}\\${deterministicResultStem(rowB.created_at, idB)}.png`;
+    const outcome = await refetcher.refetchTask((await env.history.getTask(idB))!);
+    expect(outcome).toEqual({
+      kind: "updated_succeeded",
+      resultPath: expectedBPath,
+      downloaded: true,
+    });
+
+    // A 的原文件完好无损，B 落盘到自己带任务哈希的新文件名，历史库中的 result_filename 也已同步更新
+    expect(await env.fs.read(sharedPath)).toEqual(bytesA);
+    expect(await env.fs.read(expectedBPath)).toEqual(bytesB);
+    const updatedB = await env.history.getTask(idB);
+    expect(updatedB?.result_path).toBe(expectedBPath);
+    expect(updatedB?.result_filename).toBe(`${deterministicResultStem(rowB.created_at, idB)}.png`);
+    expect(updatedB?.result_sha256).toBe(shaB);
   });
 });

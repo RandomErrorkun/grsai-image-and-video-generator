@@ -14,6 +14,7 @@
  *   3. 远端已过期（无论本地文件存在或缺失）：不做任何修改。
  */
 import type { HttpOutcome } from "../core/api";
+import { inspectResultFileTaskHash } from "../core/hash";
 import type { HistoryTask, TaskUpdate } from "../core/history";
 import { pyStr } from "../core/py";
 import {
@@ -235,9 +236,11 @@ export function createHistoryRefetcher(deps: HistoryRefetchDeps): HistoryRefetch
       return { kind: "download_failed", message: "No result URL in remote response" };
     }
 
+    const filenameMismatch = localPath ? inspectResultFileTaskHash(localPath, fresh.id) === "mismatch" : false;
+
     // 2.2.2：远端未过期且本地文件不存在 -> 直接下载远端文件并更新 SQLite 的缩略图与 SHA-256
     if (!existsLocally || !localPath) {
-      if (localPath) {
+      if (localPath && !filenameMismatch) {
         const dl = await deps.downloadFile(remoteUrl, localPath);
         if (!isDownloadOk(dl)) {
           return { kind: "download_failed", message: downloadErrorText(dl) };
@@ -258,7 +261,22 @@ export function createHistoryRefetcher(deps: HistoryRefetchDeps): HistoryRefetch
     }
 
     // 2.2.1：远端未过期且本地文件存在
-    const localSha256 = (await deps.sha256(localPath).catch(() => null)) ?? fresh.result_sha256;
+    const diskSha256 = await deps.sha256(localPath).catch(() => null);
+    // 若本地路径的文件名任务哈希不匹配，或磁盘文件哈希与本任务记录的 SHA-256 不一致（说明曾撞车被别任务覆盖或被同名替换），
+    // 不覆盖原路径（免误伤别任务产物），也不按大小误拒，改用本任务专属确定性路径重新落盘
+    const occupiedByForeignFile =
+      filenameMismatch ||
+      (Boolean(fresh.result_sha256) &&
+        Boolean(diskSha256) &&
+        diskSha256!.toLowerCase() !== fresh.result_sha256!.toLowerCase());
+    if (occupiedByForeignFile) {
+      const dl = await deps.downloadResults(buildResumeSpec(fresh, false), fresh.id, probe.data);
+      deps.onChanged();
+      if (!dl.ok) return { kind: "download_failed", message: dl.reason };
+      return { kind: "updated_succeeded", resultPath: dl.resultPath, downloaded: !dl.reused };
+    }
+
+    const localSha256 = diskSha256 ?? fresh.result_sha256;
     const remoteSha256 =
       apiSha256 ?? (deps.probeRemoteSha256 ? await deps.probeRemoteSha256(remoteUrl).catch(() => null) : null);
 

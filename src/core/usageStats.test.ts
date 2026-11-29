@@ -36,6 +36,7 @@ function task(overrides: Partial<HistoryTask> = {}): HistoryTask {
     status: "succeeded",
     created_at: "2026-11-26 09:00:00",
     result_path: null,
+    result_filename: null,
     preview_url: null,
     thumbnail: null,
     result_sha256: null,
