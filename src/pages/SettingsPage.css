@@ -158,36 +158,140 @@
   white-space: nowrap;
 }
 
-/* 主题色调色板：一排圆角色块，选中的那块带强调色描边 */
+/* 主题色卡片：顶部保留标准设置项行，下方展开色板与搜索区 */
 
-.accent-palette {
+.settings-card--accent {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+}
+
+.settings-card--accent .settings-card__header {
+  display: grid;
+  grid-template-columns: 16px 16px minmax(160px, 1fr) 16px minmax(0, auto);
+  align-items: center;
+  min-height: 70px;
+  padding: 10px 0 10px 16px;
+}
+
+.accent-controls {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.accent-current {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  padding: 2px 0;
+  max-width: 210px;
+  padding: 4px 10px;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.accent-current__dot {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 24%, transparent);
+  border-radius: 3px;
+}
+
+.accent-current__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.accent-current__hex {
+  flex: none;
+  color: var(--text-secondary);
+  font-family: "JetBrainsMapleMono", "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.accent-palette-select {
+  width: 196px;
+}
+
+.accent-hex-input {
+  width: 88px;
+  font-family: "JetBrainsMapleMono", "Consolas", monospace;
+}
+
+.accent-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--settings-card-border);
+}
+
+.accent-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.accent-search-input {
+  width: 240px;
+}
+
+.accent-search-count {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.accent-palette {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 28px);
+  gap: 6px;
+  max-height: 146px;
+  padding: 3px;
+  overflow-y: auto;
+}
+
+.accent-empty {
+  padding: 8px 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .accent-swatch {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border: 2px solid transparent;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 20%, transparent);
   border-radius: 6px;
   background: var(--swatch);
   cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.1s ease;
 }
 
 .accent-swatch:hover {
-  transform: translateY(-1px);
+  transform: translateY(-1px) scale(1.06);
 }
 
 .accent-swatch--active {
+  border-width: 2px;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--window-bg) inset;
 }
 
 .accent-swatch--custom {
+  flex: none;
   overflow: hidden;
   background: conic-gradient(#e81123, #ffb900, #16c60c, #0078d4, #881798, #e81123);
 }

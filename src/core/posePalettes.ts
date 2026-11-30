@@ -2,7 +2,8 @@
  * 3D 姿势工坊的调色板与 26 角色自动配色/标号规则。
  *
  * 色板数据直接来源于根目录 color_scheme.json 同步的 posePalettes.json，
- * 包含 Tableau10、Tableau20、Rainbow_type1、Rainbow_type2、CSS_148_colors 五套内置色板。
+ * 包含 Tableau10、Tableau20、Rainbow_type1、Rainbow_type2、CSS_148_colors、
+ * Jmol_elements、Jmol_aminos 七套内置色板。
  */
 import paletteData from "./posePalettes.json";
 
@@ -16,7 +17,9 @@ export type BuiltinPaletteName =
   | "Tableau20"
   | "Rainbow_type1"
   | "Rainbow_type2"
-  | "CSS_148_colors";
+  | "CSS_148_colors"
+  | "Jmol_elements"
+  | "Jmol_aminos";
 
 export type CharacterColorPalette = BuiltinPaletteName | "custom";
 
@@ -35,7 +38,13 @@ export const PALETTE_NAMES: readonly BuiltinPaletteName[] = [
   "Rainbow_type1",
   "Rainbow_type2",
   "CSS_148_colors",
+  "Jmol_elements",
+  "Jmol_aminos",
 ];
+
+export function isBuiltinPaletteName(value: unknown): value is BuiltinPaletteName {
+  return typeof value === "string" && (PALETTE_NAMES as readonly string[]).includes(value);
+}
 
 export const POSE_PALETTES: Readonly<Record<BuiltinPaletteName, readonly PaletteColor[]>> = {
   Tableau10: paletteData.Tableau10,
@@ -43,6 +52,8 @@ export const POSE_PALETTES: Readonly<Record<BuiltinPaletteName, readonly Palette
   Rainbow_type1: paletteData.Rainbow_type1,
   Rainbow_type2: paletteData.Rainbow_type2,
   CSS_148_colors: paletteData.CSS_148_colors,
+  Jmol_elements: paletteData.Jmol_elements,
+  Jmol_aminos: paletteData.Jmol_aminos,
 };
 
 /**

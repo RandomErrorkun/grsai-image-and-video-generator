@@ -421,7 +421,7 @@
   "pose.right.export": "导出",
   "pose.color.title": "颜色区分",
   "pose.color.palette": "调色板",
-  "pose.color.search": "搜索 CSS 色名或 HEX...",
+  "pose.color.search": "搜索色名或 HEX...",
   "pose.color.custom": "自定义颜色",
   "pose.color.auto": "自动色",
   "pose.label.title": "标号区分",
@@ -590,5 +590,10 @@
   "settings.pose_watermark_ratio.title": "姿势参考水印面积占比",
   "settings.pose_watermark_ratio.content": "修改姿势导出分辨率时自动按此占比缩放「姿势参考」字号（范围 0~1 开区间，最多 4 位小数，默认 0.02 即 1/50）",
   "settings.pose_label_ratio.title": "角色标号面积占比",
-  "settings.pose_label_ratio.content": "修改分辨率或标号文字长度时自动按此占比缩放角色标号（Index）字号（范围 0~1 开区间，最多 4 位小数，默认 0.003）"
+  "settings.pose_label_ratio.content": "修改分辨率或标号文字长度时自动按此占比缩放角色标号（Index）字号（范围 0~1 开区间，最多 4 位小数，默认 0.003）",
+  "settings.accent_color.palette": "色板预设",
+  "settings.accent_color.palette_classic": "经典",
+  "settings.accent_color.custom": "自定义颜色",
+  "settings.accent_color.hex_placeholder": "#0078D4",
+  "settings.accent_color.no_match": "没有匹配的颜色"
 }

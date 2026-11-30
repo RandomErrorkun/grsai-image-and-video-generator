@@ -6,9 +6,10 @@
 import { normalizeThemeMode } from "../app/navigation";
 import { DEFAULT_CONFIG, type AppConfig, type ConfigValue } from "../core/config";
 import { clampOpenUnitRatio } from "../core/poseConfig";
+import { PALETTE_NAMES, POSE_PALETTES, type BuiltinPaletteName } from "../core/posePalettes";
 import { normalizeLanguage } from "../i18n";
 import { normalizePreviewMode } from "../state/preview";
-import { normalizeAccentColor } from "../theme";
+import { ACCENT_PALETTE, normalizeAccentColor } from "../theme";
 
 /** 字体下拉框的选项：首位为内嵌私有等宽字体 JetBrainsMapleMono，其余与源项目一致。 */
 export const FONT_FAMILIES = [
@@ -211,4 +212,82 @@ export function settingsToSave(draft: SettingsDraft): SettingsDraft {
     comic_custom_chat_model: draft.comic_custom_chat_model.trim(),
     comic_custom_chat_body: draft.comic_custom_chat_body.trim(),
   };
+}
+
+/** 主题色可选色板：经典 16 色 + 全部内置色板（含 Tableau / Rainbow / CSS / Jmol 彩蛋）。 */
+export type AccentPaletteId = "classic" | BuiltinPaletteName;
+
+export interface AccentSwatch {
+  readonly name: string;
+  /** 统一小写 #rrggbb，便于与 normalizeAccentColor 对齐比较。 */
+  readonly hex: string;
+}
+
+export const ACCENT_PALETTE_IDS: readonly AccentPaletteId[] = ["classic", ...PALETTE_NAMES];
+
+const CLASSIC_ACCENT_SWATCHES: readonly AccentSwatch[] = ACCENT_PALETTE.map((hex) => ({
+  name: hex.toUpperCase(),
+  hex: normalizeAccentColor(hex) ?? hex.toLowerCase(),
+}));
+
+const BUILTIN_ACCENT_SWATCHES: Readonly<Record<BuiltinPaletteName, readonly AccentSwatch[]>> = {
+  Tableau10: POSE_PALETTES.Tableau10.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+  Tableau20: POSE_PALETTES.Tableau20.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+  Rainbow_type1: POSE_PALETTES.Rainbow_type1.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+  Rainbow_type2: POSE_PALETTES.Rainbow_type2.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+  CSS_148_colors: POSE_PALETTES.CSS_148_colors.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+  Jmol_elements: POSE_PALETTES.Jmol_elements.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+  Jmol_aminos: POSE_PALETTES.Jmol_aminos.map((entry) => ({
+    name: entry.name,
+    hex: normalizeAccentColor(entry.hex) ?? entry.hex.toLowerCase(),
+  })),
+};
+
+/** 取出指定主题色板下的所有色块条目。 */
+export function getAccentPaletteEntries(paletteId: AccentPaletteId): readonly AccentSwatch[] {
+  return paletteId === "classic" ? CLASSIC_ACCENT_SWATCHES : BUILTIN_ACCENT_SWATCHES[paletteId];
+}
+
+/** 较大的或按专业名称索引的色板提供搜索过滤栏，方便快速定位。 */
+export function accentPaletteHasSearch(paletteId: AccentPaletteId): boolean {
+  return paletteId === "CSS_148_colors" || paletteId === "Jmol_elements" || paletteId === "Jmol_aminos";
+}
+
+/** 按颜色名称或 HEX 关键字过滤色块列表（大小写不敏感）。 */
+export function filterAccentSwatches(entries: readonly AccentSwatch[], query: string): readonly AccentSwatch[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter((entry) => entry.name.toLowerCase().includes(q) || entry.hex.toLowerCase().includes(q));
+}
+
+/** 根据已保存的主题色反查命中的首个色板与条目；自定义色回落到 classic 且 match 为 null。 */
+export function detectAccentPalette(accentHex: string): {
+  paletteId: AccentPaletteId;
+  match: AccentSwatch | null;
+} {
+  const normalized = normalizeAccentColor(accentHex);
+  if (!normalized) return { paletteId: "classic", match: null };
+  for (const paletteId of ACCENT_PALETTE_IDS) {
+    const found = getAccentPaletteEntries(paletteId).find((entry) => entry.hex === normalized);
+    if (found) return { paletteId, match: found };
+  }
+  return { paletteId: "classic", match: null };
 }

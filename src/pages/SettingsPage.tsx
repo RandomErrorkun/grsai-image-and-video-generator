@@ -3,7 +3,7 @@
  * 所有设置项（含语言、主题、主题色、预览方式、输出目录、字体字号等）均在草稿中修改，
  * 只有点击「保存设置」后才统一写入 grsai_config.json 并生效，避免误改。
  */
-import { useState, type CSSProperties, type ComponentType, type FormEvent, type ReactNode } from "react";
+import { useMemo, useState, type CSSProperties, type ComponentType, type FormEvent, type ReactNode } from "react";
 import { Button, Input, Slider, SpinButton, Switch } from "@fluentui/react-components";
 import {
   ArrowSync20Regular,
@@ -39,20 +39,26 @@ import { syncGrsaiSiteData } from "../state/announcements";
 import { cfg } from "../state/config";
 import { normalizePreviewMode } from "../state/preview";
 import { resolveOutputFolder } from "../state/services";
-import { ACCENT_PALETTE, normalizeAccentColor } from "../theme";
+import { normalizeAccentColor } from "../theme";
 import {
+  ACCENT_PALETTE_IDS,
   EMPTY_CUSTOM_CHAT_CONFIG,
   FONT_FAMILIES,
   FONT_SIZE_RANGE,
   HISTORY_ITEMS_RANGE,
   MAX_RETRIES_RANGE,
   SUBMIT_CONCURRENCY_RANGE,
+  accentPaletteHasSearch,
   clampDecimalToRange,
   clampToRange,
+  detectAccentPalette,
+  filterAccentSwatches,
+  getAccentPaletteEntries,
   parseDecimalInput,
   parseDigits,
   readSettings,
   settingsToSave,
+  type AccentPaletteId,
   type NumberRange,
   type SettingsDraft,
 } from "./settingsView";
@@ -170,11 +176,45 @@ export default function SettingsPage() {
   const t = useTr();
   // 所有设置项均维护在草稿中，只有点击「保存设置」才写回 grsai_config.json 并生效
   const [draft, setDraft] = useState(() => readSettings(cfg));
-  const [fontSizeText, setFontSizeText] = useState(() => String(readSettings(cfg).text_font_size));
-  const [watermarkRatioText, setWatermarkRatioText] = useState(() => String(readSettings(cfg).pose_watermark_area_ratio));
-  const [labelRatioText, setLabelRatioText] = useState(() => String(readSettings(cfg).pose_label_area_ratio));
+  const [fontSizeText, setFontSizeText] = useState(() => String(draft.text_font_size));
+  const [watermarkRatioText, setWatermarkRatioText] = useState(() => String(draft.pose_watermark_area_ratio));
+  const [labelRatioText, setLabelRatioText] = useState(() => String(draft.pose_label_area_ratio));
   const accent = normalizeAccentColor(draft.accent_color) ?? DEFAULT_CONFIG.accent_color.toLowerCase();
-  const inPalette = ACCENT_PALETTE.some((color) => color.toLowerCase() === accent);
+  const [accentPaletteId, setAccentPaletteId] = useState<AccentPaletteId>(() => detectAccentPalette(accent).paletteId);
+  const [accentSearch, setAccentSearch] = useState("");
+  const [accentHexInput, setAccentHexInput] = useState(() => accent.toUpperCase());
+  const [selectedSwatchName, setSelectedSwatchName] = useState<string | null>(() => {
+    const detected = detectAccentPalette(accent);
+    return detected.paletteId !== "classic" ? (detected.match?.name ?? null) : null;
+  });
+  const accentEntries = useMemo(() => getAccentPaletteEntries(accentPaletteId), [accentPaletteId]);
+  const filteredAccentSwatches = useMemo(
+    () => filterAccentSwatches(accentEntries, accentSearch),
+    [accentEntries, accentSearch],
+  );
+  const globalAccentMatch = useMemo(() => detectAccentPalette(accent), [accent]);
+  const inAnyPalette = globalAccentMatch.match !== null;
+  const activeSwatchName = useMemo(() => {
+    if (selectedSwatchName) {
+      const exact = accentEntries.find((entry) => entry.name === selectedSwatchName && entry.hex === accent);
+      if (exact) return accentPaletteId !== "classic" ? exact.name : null;
+    }
+    const inCurrent = accentEntries.find((entry) => entry.hex === accent);
+    if (inCurrent) return accentPaletteId !== "classic" ? inCurrent.name : null;
+    if (globalAccentMatch.match && globalAccentMatch.paletteId !== "classic") {
+      return globalAccentMatch.match.name;
+    }
+    return null;
+  }, [accent, accentEntries, accentPaletteId, globalAccentMatch, selectedSwatchName]);
+  const accentPaletteOptions = useMemo(
+    () =>
+      ACCENT_PALETTE_IDS.map((id) => {
+        const count = getAccentPaletteEntries(id).length;
+        const label = id === "classic" ? `${t("settings.accent_color.palette_classic")} (${count})` : `${id} (${count})`;
+        return { value: id, label };
+      }),
+    [t],
+  );
   const [customModels, setCustomModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchingSiteData, setFetchingSiteData] = useState(false);
@@ -269,6 +309,7 @@ export default function SettingsPage() {
     // 放行新输出目录
     runAsync(platform.media.allow([String(resolveOutputFolder(saved.output_folder))], true));
     setDraft(saved);
+    setAccentHexInput(saved.accent_color.toUpperCase());
     setFontSizeText(String(saved.text_font_size));
     setWatermarkRatioText(String(saved.pose_watermark_area_ratio));
     setLabelRatioText(String(saved.pose_label_area_ratio));
@@ -304,38 +345,137 @@ export default function SettingsPage() {
                 onChange={(value) => update("theme", value)}
               />
             </SettingCard>
-            <SettingCard icon={Color20Regular} title={t("settings.accent_color.title")} content={t("settings.accent_color.content")}>
-              <div className="accent-palette" role="radiogroup" aria-label={t("settings.accent_color.title")}>
-                {ACCENT_PALETTE.map((color) => {
-                  const active = color.toLowerCase() === accent;
-                  return (
-                    <button
-                      key={color}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      aria-label={color}
-                      title={color}
-                      className={active ? "accent-swatch accent-swatch--active" : "accent-swatch"}
-                      style={{ "--swatch": color } as CSSProperties}
-                      onClick={() => update("accent_color", color)}
-                    />
-                  );
-                })}
-                {/* 调色板里没有的颜色可以自己挑 */}
-                <label
-                  className={inPalette ? "accent-swatch accent-swatch--custom" : "accent-swatch accent-swatch--custom accent-swatch--active"}
-                  title={accent}
-                >
-                  <input
-                    type="color"
-                    value={accent}
-                    aria-label={t("settings.accent_color.title")}
-                    onChange={(event) => update("accent_color", event.target.value)}
+            <div className="settings-card settings-card--accent">
+              <div className="settings-card__header">
+                <Color20Regular className="settings-card__icon" />
+                <div className="settings-card__text">
+                  <span className="settings-card__title">{t("settings.accent_color.title")}</span>
+                  <div className="settings-card__content">{t("settings.accent_color.content")}</div>
+                </div>
+                <div className="settings-card__control accent-controls">
+                  <span className="accent-current" title={activeSwatchName ? `${activeSwatchName} (${accent.toUpperCase()})` : accent.toUpperCase()}>
+                    <i className="accent-current__dot" style={{ backgroundColor: accent }} />
+                    {activeSwatchName ? <span className="accent-current__name">{activeSwatchName}</span> : null}
+                    <span className="accent-current__hex">{accent.toUpperCase()}</span>
+                  </span>
+                  <FluentSelect
+                    className="accent-palette-select"
+                    value={accentPaletteId}
+                    options={accentPaletteOptions}
+                    ariaLabel={t("settings.accent_color.palette")}
+                    onChange={(value) => {
+                      setAccentPaletteId(value as AccentPaletteId);
+                      setAccentSearch("");
+                      setSelectedSwatchName(null);
+                    }}
                   />
-                </label>
+                  {/* 保留系统取色器 + 手动 HEX 输入，随时自定义任意主题色 */}
+                  <label
+                    className={inAnyPalette ? "accent-swatch accent-swatch--custom" : "accent-swatch accent-swatch--custom accent-swatch--active"}
+                    title={`${t("settings.accent_color.custom")} (${accent.toUpperCase()})`}
+                  >
+                    <input
+                      type="color"
+                      value={accent}
+                      aria-label={t("settings.accent_color.custom")}
+                      onChange={(event) => {
+                        const next = normalizeAccentColor(event.target.value);
+                        if (!next) return;
+                        update("accent_color", next);
+                        setAccentHexInput(next.toUpperCase());
+                        setSelectedSwatchName(null);
+                      }}
+                    />
+                  </label>
+                  <Input
+                    className="accent-hex-input"
+                    size="small"
+                    aria-label={t("settings.accent_color.custom")}
+                    placeholder={t("settings.accent_color.hex_placeholder")}
+                    value={accentHexInput}
+                    maxLength={7}
+                    onChange={(_event, data) => {
+                      const raw = data.value;
+                      setAccentHexInput(raw);
+                      const trimmed = raw.trim();
+                      if (/^#?[0-9a-f]{6}$/i.test(trimmed)) {
+                        const normalized = normalizeAccentColor(trimmed.startsWith("#") ? trimmed : `#${trimmed}`);
+                        if (normalized) {
+                          update("accent_color", normalized);
+                          setSelectedSwatchName(null);
+                        }
+                      }
+                    }}
+                    onBlur={() => {
+                      const trimmed = accentHexInput.trim();
+                      const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+                      const normalized = normalizeAccentColor(candidate);
+                      if (normalized) {
+                        update("accent_color", normalized);
+                        setAccentHexInput(normalized.toUpperCase());
+                        setSelectedSwatchName(null);
+                      } else {
+                        setAccentHexInput(accent.toUpperCase());
+                      }
+                    }}
+                  />
+                </div>
               </div>
-            </SettingCard>
+              <div className="accent-tray">
+                {accentPaletteHasSearch(accentPaletteId) ? (
+                  <div className="accent-search-row">
+                    <Input
+                      className="accent-search-input"
+                      size="small"
+                      value={accentSearch}
+                      placeholder={t("pose.color.search")}
+                      aria-label={t("pose.color.search")}
+                      onChange={(_event, data) => setAccentSearch(data.value)}
+                    />
+                    <span className="accent-search-count">
+                      {accentSearch.trim()
+                        ? `${filteredAccentSwatches.length} / ${accentEntries.length}`
+                        : String(accentEntries.length)}
+                    </span>
+                  </div>
+                ) : null}
+                {filteredAccentSwatches.length > 0 ? (
+                  <div className="accent-palette" role="radiogroup" aria-label={t("settings.accent_color.title")}>
+                    {(() => {
+                      const firstMatchName = accentEntries.find((item) => item.hex === accent)?.name;
+                      return filteredAccentSwatches.map((entry) => {
+                        const active =
+                          entry.hex === accent &&
+                          (selectedSwatchName ? entry.name === selectedSwatchName : firstMatchName === entry.name);
+                        const tooltip =
+                          accentPaletteId === "classic"
+                            ? entry.hex.toUpperCase()
+                            : `${entry.name} (${entry.hex.toUpperCase()})`;
+                        return (
+                          <button
+                            key={`${accentPaletteId}-${entry.name}`}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            aria-label={tooltip}
+                            title={tooltip}
+                            className={active ? "accent-swatch accent-swatch--active" : "accent-swatch"}
+                            style={{ "--swatch": entry.hex } as CSSProperties}
+                            onClick={() => {
+                              update("accent_color", entry.hex);
+                              setAccentHexInput(entry.hex.toUpperCase());
+                              setSelectedSwatchName(entry.name);
+                            }}
+                          />
+                        );
+                      });
+                    })()}
+                  </div>
+                ) : (
+                  <div className="accent-empty">{t("settings.accent_color.no_match")}</div>
+                )}
+              </div>
+            </div>
             <SettingCard
               icon={Eye20Regular}
               title={t("settings.preview_mode.title")}

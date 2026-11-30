@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   AUTO_CHARACTER_COLOR_SEQUENCE,
   MAX_POSE_CHARACTERS,
+  PALETTE_NAMES,
   POSE_PALETTES,
   autoAssignCharacterColor,
   createCustomColor,
   defaultCharacterLabel,
+  isBuiltinPaletteName,
   nextAvailableCharacterLabel,
   resolveColorPromptToken,
   selectPaletteColor,
@@ -32,12 +34,30 @@ import {
 } from "./poseStorage";
 
 describe("posePalettes", () => {
-  it("exposes all 5 palettes from color_scheme.json with expected sizes", () => {
+  it("exposes all 7 palettes from color_scheme.json with expected sizes", () => {
+    expect(PALETTE_NAMES).toEqual([
+      "Tableau10",
+      "Tableau20",
+      "Rainbow_type1",
+      "Rainbow_type2",
+      "CSS_148_colors",
+      "Jmol_elements",
+      "Jmol_aminos",
+    ]);
     expect(POSE_PALETTES.Tableau10).toHaveLength(10);
     expect(POSE_PALETTES.Tableau20).toHaveLength(20);
     expect(POSE_PALETTES.Rainbow_type1).toHaveLength(7);
     expect(POSE_PALETTES.Rainbow_type2).toHaveLength(7);
     expect(POSE_PALETTES.CSS_148_colors.length).toBeGreaterThanOrEqual(147);
+    expect(POSE_PALETTES.Jmol_elements).toHaveLength(109);
+    expect(POSE_PALETTES.Jmol_elements[0]).toEqual({ name: "Hydrogen", hex: "#FFFFFF" });
+    expect(POSE_PALETTES.Jmol_elements[108]).toEqual({ name: "Meitnerium", hex: "#EB0026" });
+    expect(POSE_PALETTES.Jmol_aminos).toHaveLength(20);
+    expect(POSE_PALETTES.Jmol_aminos[0]).toEqual({ name: "Alanine", hex: "#C8C8C8" });
+    expect(POSE_PALETTES.Jmol_aminos[19]).toEqual({ name: "Valine", hex: "#0F820F" });
+    expect(isBuiltinPaletteName("Jmol_elements")).toBe(true);
+    expect(isBuiltinPaletteName("Jmol_aminos")).toBe(true);
+    expect(isBuiltinPaletteName("custom")).toBe(false);
   });
 
   it("assigns 26 character colors in exact Tableau20 dark -> light -> Rainbow_type2 order", () => {
@@ -60,6 +80,8 @@ describe("posePalettes", () => {
 
   it("resolves palette names vs custom HEX tokens and A-Z labels", () => {
     expect(resolveColorPromptToken(selectPaletteColor("Tableau20", POSE_PALETTES.Tableau20[0]))).toBe("blue");
+    expect(resolveColorPromptToken(selectPaletteColor("Jmol_elements", POSE_PALETTES.Jmol_elements[5]))).toBe("Carbon");
+    expect(resolveColorPromptToken(selectPaletteColor("Jmol_aminos", POSE_PALETTES.Jmol_aminos[3]))).toBe("Aspartic_acid");
     expect(resolveColorPromptToken(createCustomColor("#abcdef"))).toBe("#ABCDEF");
     expect(defaultCharacterLabel(0)).toBe("A");
     expect(defaultCharacterLabel(25)).toBe("Z");
@@ -256,5 +278,28 @@ describe("poseStorage", () => {
     expect(parsed.characters[1].label).toBe("B");
     expect(parsed.characters[0].color.name).toBe("blue");
     expect(parsed.characters[1].color.name).toBe("orange");
+  });
+
+  it("preserves Jmol_elements and Jmol_aminos palettes when parsing v2 pose projects", () => {
+    const project = JSON.stringify({
+      kind: "grsai-pose-project",
+      version: 2,
+      name: "jmol test",
+      characters: [
+        {
+          id: "c1",
+          label: "A",
+          color: { hex: "#FFD123", palette: "Jmol_elements", name: "Gold" },
+        },
+        {
+          id: "c2",
+          label: "B",
+          color: { hex: "#B45AB4", palette: "Jmol_aminos", name: "Tryptophan" },
+        },
+      ],
+    });
+    const parsed = parsePoseProjectJson(project, "fallback", DEFAULT_POSE_CONFIG.labelDefaults);
+    expect(parsed.characters[0].color).toEqual({ hex: "#FFD123", palette: "Jmol_elements", name: "Gold" });
+    expect(parsed.characters[1].color).toEqual({ hex: "#B45AB4", palette: "Jmol_aminos", name: "Tryptophan" });
   });
 });

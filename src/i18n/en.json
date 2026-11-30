@@ -421,7 +421,7 @@
   "pose.right.export": "Export",
   "pose.color.title": "Color Distinction",
   "pose.color.palette": "Color Palette",
-  "pose.color.search": "Search CSS color name or HEX...",
+  "pose.color.search": "Search color name or HEX...",
   "pose.color.custom": "Custom Color",
   "pose.color.auto": "Auto",
   "pose.label.title": "Label Distinction",
@@ -590,5 +590,10 @@
   "settings.pose_watermark_ratio.title": "Pose Watermark Area Ratio",
   "settings.pose_watermark_ratio.content": "Auto-scales \"Pose Refs\" font size on resolution change (open range 0~1, up to 4 decimals, default 0.02 = 1/50)",
   "settings.pose_label_ratio.title": "Pose Index Label Area Ratio",
-  "settings.pose_label_ratio.content": "Auto-scales character index font size by resolution and text length (open range 0~1, up to 4 decimals, default 0.003)"
+  "settings.pose_label_ratio.content": "Auto-scales character index font size by resolution and text length (open range 0~1, up to 4 decimals, default 0.003)",
+  "settings.accent_color.palette": "Color palette",
+  "settings.accent_color.palette_classic": "Classic",
+  "settings.accent_color.custom": "Custom color",
+  "settings.accent_color.hex_placeholder": "#0078D4",
+  "settings.accent_color.no_match": "No matching colors"
 }

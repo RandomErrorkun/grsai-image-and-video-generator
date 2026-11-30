@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { ConfigValue } from "../core/config";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
+  ACCENT_PALETTE_IDS,
   FONT_FAMILIES,
   FONT_SIZE_RANGE,
+  accentPaletteHasSearch,
   clampDecimalToRange,
   clampToRange,
+  detectAccentPalette,
+  filterAccentSwatches,
+  getAccentPaletteEntries,
   parseDecimalInput,
   parseDigits,
   readFontFamily,
@@ -227,5 +232,57 @@ describe("settingsToSave", () => {
     expect(settingsToSave({ ...touched, text_font_family: "Segoe UI" }).text_font_family).toBe("JetBrainsMapleMono");
     expect(settingsToSave({ ...touched, pose_watermark_area_ratio: 1 }).pose_watermark_area_ratio).toBe(0.9999);
     expect(settingsToSave({ ...touched, pose_label_area_ratio: -0.2 }).pose_label_area_ratio).toBe(0.0001);
+  });
+});
+
+describe("accent palettes", () => {
+  it("exposes classic plus all 7 built-in palettes including Jmol Easter eggs", () => {
+    expect(ACCENT_PALETTE_IDS).toEqual([
+      "classic",
+      "Tableau10",
+      "Tableau20",
+      "Rainbow_type1",
+      "Rainbow_type2",
+      "CSS_148_colors",
+      "Jmol_elements",
+      "Jmol_aminos",
+    ]);
+    expect(getAccentPaletteEntries("classic")).toHaveLength(16);
+    expect(getAccentPaletteEntries("Jmol_elements")).toHaveLength(109);
+    expect(getAccentPaletteEntries("Jmol_aminos")).toHaveLength(20);
+  });
+
+  it("enables search for CSS and Jmol palettes and filters by name or HEX", () => {
+    expect(accentPaletteHasSearch("classic")).toBe(false);
+    expect(accentPaletteHasSearch("Tableau20")).toBe(false);
+    expect(accentPaletteHasSearch("CSS_148_colors")).toBe(true);
+    expect(accentPaletteHasSearch("Jmol_elements")).toBe(true);
+    expect(accentPaletteHasSearch("Jmol_aminos")).toBe(true);
+
+    const elements = getAccentPaletteEntries("Jmol_elements");
+    expect(filterAccentSwatches(elements, "gold")).toEqual([{ name: "Gold", hex: "#ffd123" }]);
+    expect(filterAccentSwatches(elements, "#eb0026")).toEqual([{ name: "Meitnerium", hex: "#eb0026" }]);
+
+    const aminos = getAccentPaletteEntries("Jmol_aminos");
+    expect(filterAccentSwatches(aminos, "aspartic")).toEqual([{ name: "Aspartic_acid", hex: "#e60a0a" }]);
+  });
+
+  it("detects which palette an accent color belongs to and falls back for custom colors", () => {
+    expect(detectAccentPalette("#0078D4")).toEqual({
+      paletteId: "classic",
+      match: { name: "#0078D4", hex: "#0078d4" },
+    });
+    expect(detectAccentPalette("#FFD123")).toEqual({
+      paletteId: "Jmol_elements",
+      match: { name: "Gold", hex: "#ffd123" },
+    });
+    expect(detectAccentPalette("#B45AB4")).toEqual({
+      paletteId: "Jmol_aminos",
+      match: { name: "Tryptophan", hex: "#b45ab4" },
+    });
+    expect(detectAccentPalette("#123456")).toEqual({
+      paletteId: "classic",
+      match: null,
+    });
   });
 });

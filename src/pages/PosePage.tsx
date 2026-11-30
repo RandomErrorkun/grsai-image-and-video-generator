@@ -1469,7 +1469,9 @@ export default function PosePage({ active }: PosePageProps) {
                         setPaletteSearch("");
                       }}
                     />
-                    {paletteName === "CSS_148_colors" ? (
+                    {paletteName === "CSS_148_colors" ||
+                    paletteName === "Jmol_elements" ||
+                    paletteName === "Jmol_aminos" ? (
                       <Input
                         size="small"
                         value={paletteSearch}

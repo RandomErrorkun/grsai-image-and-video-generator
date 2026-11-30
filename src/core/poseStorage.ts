@@ -9,8 +9,10 @@ import type { PoseLabelStyle, PoseLightingConfig } from "./poseConfig";
 import {
   autoAssignCharacterColor,
   defaultCharacterLabel,
+  isBuiltinPaletteName,
   MAX_POSE_CHARACTERS,
   normalizeHexColor,
+  type CharacterColorPalette,
   type CharacterColorSpec,
 } from "./posePalettes";
 
@@ -190,13 +192,8 @@ function normalizeCharacter(
   const autoColor = autoAssignCharacterColor(usedHexes, index);
   let color: CharacterColorSpec = autoColor;
   if (isRecord(src.color) && typeof src.color.hex === "string") {
-    const palette =
-      src.color.palette === "Tableau10" ||
-      src.color.palette === "Tableau20" ||
-      src.color.palette === "Rainbow_type1" ||
-      src.color.palette === "Rainbow_type2" ||
-      src.color.palette === "CSS_148_colors" ||
-      src.color.palette === "custom"
+    const palette: CharacterColorPalette =
+      isBuiltinPaletteName(src.color.palette) || src.color.palette === "custom"
         ? src.color.palette
         : "custom";
     color = {
