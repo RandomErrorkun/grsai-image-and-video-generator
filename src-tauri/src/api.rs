@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{Client, Method, RequestBuilder, Response};
+use reqwest::{Client, Method, Proxy, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio::{io::AsyncWriteExt, sync::Semaphore};
@@ -59,6 +59,9 @@ pub struct RequestSpec {
     /// one for connecting, one per read.
     connect_timeout_secs: u64,
     read_timeout_secs: u64,
+    /// 可选流量分类（"grsai_api" | "grsai_site" | "custom_llm" | "models"），用于决定是否走自定义代理。
+    #[serde(default)]
+    proxy_scope: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,11 +74,153 @@ pub struct DownloadSpec {
     read_timeout_secs: u64,
     /// Where to store the file. It is promoted atomically only after full verification.
     dest_path: String,
+    #[serde(default)]
+    proxy_scope: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyConfig {
+    /// 一级总开关：关闭时无论下方设置如何，一律不走自定义代理。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 二级全局开关：开启时全部流量走代理，忽略下方分项开关。
+    #[serde(default = "default_true")]
+    pub all_traffic: bool,
+    /// 三级分项开关（仅 enabled=true 且 all_traffic=false 时生效）：
+    #[serde(default = "default_true")]
+    pub for_grsai_api: bool,
+    #[serde(default = "default_true")]
+    pub for_grsai_site: bool,
+    #[serde(default = "default_true")]
+    pub for_custom_llm: bool,
+    #[serde(default = "default_true")]
+    pub for_models: bool,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            all_traffic: true,
+            for_grsai_api: true,
+            for_grsai_site: true,
+            for_custom_llm: true,
+            for_models: true,
+            protocol: String::new(),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: String::new(),
+        }
+    }
+}
+
+impl ProxyConfig {
+    pub fn should_proxy_scope(&self, scope: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if self.all_traffic {
+            return true;
+        }
+        match scope {
+            "grsai_api" => self.for_grsai_api,
+            "grsai_site" => self.for_grsai_site,
+            "custom_llm" => self.for_custom_llm,
+            "models" => self.for_models,
+            _ => self.for_grsai_api,
+        }
+    }
+}
+
+fn build_proxy_url(config: &ProxyConfig) -> Result<Option<String>, String> {
+    if !config.enabled {
+        return Ok(None);
+    }
+    let protocol = config.protocol.trim().to_ascii_lowercase();
+    if !matches!(protocol.as_str(), "http" | "https" | "socks5" | "socks5h") {
+        return Err(format!("Unsupported proxy protocol: {protocol}"));
+    }
+    let host = config
+        .host
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if host.is_empty() {
+        return Err("Proxy host is empty".to_string());
+    }
+    if config.port == 0 {
+        return Err("Proxy port must be between 1 and 65535".to_string());
+    }
+    let formatted_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    Ok(Some(format!("{protocol}://{formatted_host}:{}", config.port)))
+}
+
+fn build_reqwest_proxy(config: &ProxyConfig) -> Result<Option<Proxy>, String> {
+    let Some(url) = build_proxy_url(config)? else {
+        return Ok(None);
+    };
+    let mut proxy = Proxy::all(&url).map_err(|e| format!("Invalid proxy configuration: {e}"))?;
+    let user = config.username.trim();
+    if !user.is_empty() {
+        proxy = proxy.basic_auth(user, &config.password);
+    }
+    Ok(Some(proxy))
+}
+
+fn build_client_with_proxy(
+    connect_timeout_secs: u64,
+    read_timeout_secs: u64,
+    proxy_config: &ProxyConfig,
+    follow_redirects: bool,
+) -> Result<Client, HttpOutcome> {
+    let mut builder = Client::builder()
+        .connect_timeout(Duration::from_secs(connect_timeout_secs))
+        .read_timeout(Duration::from_secs(read_timeout_secs));
+    if !follow_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    match build_reqwest_proxy(proxy_config) {
+        Ok(Some(proxy)) => {
+            builder = builder.proxy(proxy);
+        }
+        Ok(None) => {
+            // 不走自定义代理时强制直连（避免关闭某分项代理后仍被系统代理接管）
+            builder = builder.no_proxy();
+        }
+        Err(message) => {
+            return Err(HttpOutcome::NotSent { message });
+        }
+    }
+    builder.build().map_err(|error| HttpOutcome::NotSent {
+        message: error.to_string(),
+    })
 }
 
 pub struct ApiState {
-    /// One client per timeout pair; each keeps its own connection pool alive between calls.
-    clients: Mutex<HashMap<(u64, u64), Client>>,
+    /// Keyed by `(connect_timeout_secs, read_timeout_secs, use_custom_proxy)`.
+    clients: Mutex<HashMap<(u64, u64, bool), Client>>,
+    /// Global & per-scope proxy configuration.
+    proxy: Mutex<ProxyConfig>,
     /// Bounds concurrent large-file downloads across parallel tasks.
     download_semaphore: Arc<Semaphore>,
 }
@@ -84,29 +229,82 @@ impl Default for ApiState {
     fn default() -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
+            proxy: Mutex::new(ProxyConfig::default()),
             download_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
         }
     }
 }
 
 impl ApiState {
-    fn client(&self, connect_timeout_secs: u64, read_timeout_secs: u64) -> Result<Client, HttpOutcome> {
-        let key = (connect_timeout_secs, read_timeout_secs);
+    pub(crate) fn set_proxy(&self, config: ProxyConfig) -> Result<(), String> {
+        let _ = build_reqwest_proxy(&config)?;
+        {
+            let mut guard = self
+                .proxy
+                .lock()
+                .map_err(|_| "HTTP proxy config lock is poisoned".to_string())?;
+            *guard = config;
+        }
+        if let Ok(mut clients) = self.clients.lock() {
+            clients.clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn client_for_scope(
+        &self,
+        connect_timeout_secs: u64,
+        read_timeout_secs: u64,
+        scope: &str,
+    ) -> Result<Client, HttpOutcome> {
+        let proxy_snapshot = self
+            .proxy
+            .lock()
+            .map_err(|_| HttpOutcome::NotSent {
+                message: "HTTP proxy config lock is poisoned".to_string(),
+            })?
+            .clone();
+        let use_proxy = proxy_snapshot.should_proxy_scope(scope);
+        let key = (connect_timeout_secs, read_timeout_secs, use_proxy);
         let mut clients = self.clients.lock().map_err(|_| HttpOutcome::NotSent {
             message: "HTTP client cache is poisoned".to_string(),
         })?;
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(connect_timeout_secs))
-            .read_timeout(Duration::from_secs(read_timeout_secs))
-            .build()
-            .map_err(|error| HttpOutcome::NotSent {
-                message: error.to_string(),
-            })?;
+        let effective = if use_proxy {
+            proxy_snapshot
+        } else {
+            ProxyConfig::default()
+        };
+        let client = build_client_with_proxy(connect_timeout_secs, read_timeout_secs, &effective, true)?;
         clients.insert(key, client.clone());
         Ok(client)
+    }
+
+    pub(crate) fn client_no_redirect_for_scope(
+        &self,
+        connect_timeout_secs: u64,
+        read_timeout_secs: u64,
+        scope: &str,
+    ) -> Result<Client, HttpOutcome> {
+        let proxy_snapshot = self
+            .proxy
+            .lock()
+            .map_err(|_| HttpOutcome::NotSent {
+                message: "HTTP proxy config lock is poisoned".to_string(),
+            })?
+            .clone();
+        let effective = if proxy_snapshot.should_proxy_scope(scope) {
+            proxy_snapshot
+        } else {
+            ProxyConfig::default()
+        };
+        build_client_with_proxy(connect_timeout_secs, read_timeout_secs, &effective, false)
+    }
+
+    pub(crate) fn client(&self, connect_timeout_secs: u64, read_timeout_secs: u64) -> Result<Client, HttpOutcome> {
+        self.client_for_scope(connect_timeout_secs, read_timeout_secs, "grsai_api")
     }
 }
 
@@ -184,6 +382,33 @@ pub async fn api_download(
     Ok(match download_outcome(&state, spec).await {
         Ok(outcome) => outcome,
         Err(outcome) => outcome,
+    })
+}
+
+#[tauri::command]
+pub async fn api_set_proxy(
+    state: State<'_, ApiState>,
+    config: ProxyConfig,
+) -> Result<(), String> {
+    state.set_proxy(config)
+}
+
+#[tauri::command]
+pub async fn api_test_proxy(
+    config: ProxyConfig,
+    target_url: String,
+) -> Result<HttpOutcome, String> {
+    let client = match build_client_with_proxy(10, 15, &config, true) {
+        Ok(c) => c,
+        Err(outcome) => return Ok(outcome),
+    };
+    let req = client.head(&target_url);
+    Ok(match req.send().await {
+        Ok(resp) => HttpOutcome::Responded {
+            status: resp.status().as_u16(),
+            body: String::new(),
+        },
+        Err(err) => classify(err),
     })
 }
 
@@ -276,7 +501,8 @@ async fn request_outcome(
     state: &ApiState,
     spec: RequestSpec,
 ) -> Result<HttpOutcome, HttpOutcome> {
-    let client = state.client(spec.connect_timeout_secs, spec.read_timeout_secs)?;
+    let scope = spec.proxy_scope.as_deref().unwrap_or("grsai_api");
+    let client = state.client_for_scope(spec.connect_timeout_secs, spec.read_timeout_secs, scope)?;
     let request = build(client, &spec.method, &spec.url, &spec.headers, spec.body)?;
     let response = send(request).await?;
     let status = response.status().as_u16();
@@ -338,7 +564,8 @@ async fn download_outcome(
             status: None,
         })?;
 
-    let client = state.client(spec.connect_timeout_secs, spec.read_timeout_secs)?;
+    let scope = spec.proxy_scope.as_deref().unwrap_or("grsai_api");
+    let client = state.client_for_scope(spec.connect_timeout_secs, spec.read_timeout_secs, scope)?;
     let dest = Path::new(&spec.dest_path);
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
@@ -832,5 +1059,73 @@ mod tests {
         let b64 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
         assert_eq!(normalize_sha256_header(b64).as_deref(), Some(hex));
         assert_eq!(normalize_sha256_header("not-a-sha"), None);
+    }
+
+    #[test]
+    fn validates_and_builds_proxy_configs() {
+        let disabled = ProxyConfig::default();
+        assert!(build_reqwest_proxy(&disabled).unwrap().is_none());
+        assert!(!disabled.should_proxy_scope("grsai_api"));
+        assert!(!disabled.should_proxy_scope("models"));
+
+        let socks = ProxyConfig {
+            enabled: true,
+            all_traffic: false,
+            for_grsai_api: false,
+            for_grsai_site: true,
+            for_custom_llm: false,
+            for_models: true,
+            protocol: "socks5h".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 7890,
+            username: "user".to_string(),
+            password: "secret".to_string(),
+        };
+        assert_eq!(
+            build_proxy_url(&socks).unwrap().as_deref(),
+            Some("socks5h://127.0.0.1:7890")
+        );
+        assert!(build_reqwest_proxy(&socks).unwrap().is_some());
+        assert!(!socks.should_proxy_scope("grsai_api"));
+        assert!(socks.should_proxy_scope("grsai_site"));
+        assert!(!socks.should_proxy_scope("custom_llm"));
+        assert!(socks.should_proxy_scope("models"));
+
+        let all_on = ProxyConfig {
+            all_traffic: true,
+            ..socks.clone()
+        };
+        assert!(all_on.should_proxy_scope("grsai_api"));
+        assert!(all_on.should_proxy_scope("custom_llm"));
+
+        let ipv6 = ProxyConfig {
+            enabled: true,
+            protocol: "http".to_string(),
+            host: "::1".to_string(),
+            port: 8080,
+            ..ProxyConfig::default()
+        };
+        assert_eq!(
+            build_proxy_url(&ipv6).unwrap().as_deref(),
+            Some("http://[::1]:8080")
+        );
+
+        let bad_proto = ProxyConfig {
+            enabled: true,
+            protocol: "ftp".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 7890,
+            ..ProxyConfig::default()
+        };
+        assert!(build_reqwest_proxy(&bad_proto).is_err());
+
+        let empty_host = ProxyConfig {
+            enabled: true,
+            protocol: "http".to_string(),
+            host: "   ".to_string(),
+            port: 7890,
+            ..ProxyConfig::default()
+        };
+        assert!(build_reqwest_proxy(&empty_host).is_err());
     }
 }

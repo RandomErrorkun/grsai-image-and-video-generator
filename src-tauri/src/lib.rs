@@ -1,6 +1,9 @@
 use tauri::Manager;
 
 mod api;
+mod image_proc;
+mod inference;
+mod models;
 mod native;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -12,6 +15,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(api::ApiState::default())
+        .manage(inference::InferenceState::default())
+        .manage(models::ModelManagerState::default())
         .manage(native::PreviewState::default())
         .on_window_event(|window, event| {
             match event {
@@ -46,6 +51,18 @@ pub fn run() {
             api::api_request,
             api::api_download,
             api::api_probe_remote_sha256,
+            api::api_set_proxy,
+            api::api_test_proxy,
+            image_proc::resize_image_for_upload,
+            inference::list_gpu_adapters,
+            inference::extract_depth,
+            inference::extract_pose2d,
+            inference::extract_pose3d,
+            inference::unload_inference_sessions,
+            inference::save_dated_extract_image,
+            models::model_download_file,
+            models::model_cancel_download,
+            models::model_inspect_batch,
             native::allow_paths,
             native::open_path,
             native::clipboard_files,

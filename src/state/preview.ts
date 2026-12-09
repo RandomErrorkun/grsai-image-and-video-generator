@@ -17,7 +17,11 @@ export function normalizePreviewMode(value: unknown): PreviewMode {
 }
 
 export function classifyPreviewMedia(path: string): PreviewMediaKind {
-  const match = /\.([^.\\/]+)$/.exec(path.trim());
+  const trimmed = path.trim();
+  if (/^data:image\/svg\+xml/i.test(trimmed)) return "svg";
+  if (/^data:image\/gif/i.test(trimmed)) return "gif";
+  if (/^data:image\//i.test(trimmed)) return "image";
+  const match = /\.([^.\\/]+)$/.exec(trimmed);
   const ext = match ? match[1].toLowerCase() : "";
   if (ext === "gif") return "gif";
   if (ext === "svg") return "svg";
@@ -29,6 +33,8 @@ export function classifyPreviewMedia(path: string): PreviewMediaKind {
 export interface PreviewTarget {
   path: string;
   kind: Exclude<PreviewMediaKind, "other">;
+  /** 可选显示标题（内存 data URL 预览时避免把整段 base64 当文件名展示）。 */
+  label?: string;
 }
 
 let currentTarget: PreviewTarget | null = null;
@@ -56,15 +62,17 @@ export function closePreview(): void {
 }
 
 /** 统一预览入口：默认在程序主窗口内弹出灯箱（可按 F11/按钮/右键切换全屏子窗口）；preview_mode="system" 或不支持的类型交给系统默认程序。 */
-export function openPreview(path: string): void {
+export function openPreview(path: string, label?: string): void {
   if (!path) return;
   const kind = classifyPreviewMedia(path);
+  const isMemoryDataUrl = path.startsWith("data:");
   const mode = normalizePreviewMode(cfg.get("preview_mode", "internal"));
-  if (mode === "system" || kind === "other") {
+  if (!isMemoryDataUrl && (mode === "system" || kind === "other")) {
     runAsync(platform.opener.openPath(path));
     return;
   }
-  currentTarget = { path, kind };
+  if (kind === "other") return;
+  currentTarget = { path, kind, label };
   notify();
 }
 

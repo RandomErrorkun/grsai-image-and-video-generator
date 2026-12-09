@@ -65,6 +65,18 @@ export default function GeneratorPage() {
   const [parallel, setParallel] = useState(() => parallelTasksOf(cfg.get("parallel_tasks", DEFAULT_CONFIG.parallel_tasks)));
   const vipModerationRetry =
     useConfigValue("vip_moderation_auto_retry", DEFAULT_CONFIG.vip_moderation_auto_retry) === true;
+  const uploadResizeDefault =
+    useConfigValue("image_resize_on_upload", DEFAULT_CONFIG.image_resize_on_upload) === true;
+  const uploadMaxEdgeRaw = Number(
+    useConfigValue("image_resize_upload_max_edge", DEFAULT_CONFIG.image_resize_upload_max_edge),
+  );
+  const uploadMaxEdge = Number.isFinite(uploadMaxEdgeRaw) && uploadMaxEdgeRaw > 0
+    ? Math.trunc(uploadMaxEdgeRaw)
+    : DEFAULT_CONFIG.image_resize_upload_max_edge;
+  const [resizeUpload, setResizeUpload] = useState(uploadResizeDefault);
+  useEffect(() => {
+    setResizeUpload(uploadResizeDefault);
+  }, [uploadResizeDefault]);
   const promptRef = useRef<PromptWidgetHandle>(null);
   const dropRef = useRef<ImageDropAreaHandle>(null);
 
@@ -130,8 +142,9 @@ export default function GeneratorPage() {
     // 只带还在磁盘上的本地文件，与源项目的 os.path.isfile 一致
     const isLocal = await Promise.all(paths.map((path) => localFiles.isFile(path).catch(() => false)));
     const refImageUrls = paths.filter((_path, index) => isLocal[index]);
+    const resizeMaxEdge = resizeUpload ? uploadMaxEdge : null;
     for (let index = 0; index < total; index += 1) {
-      generatorTasks.create({ prompt, spec: { prompt, ...params, refImageUrls }, autoRetry });
+      generatorTasks.create({ prompt, spec: { prompt, ...params, refImageUrls, resizeMaxEdge }, autoRetry });
     }
   };
 
@@ -280,6 +293,14 @@ export default function GeneratorPage() {
             <div className="generator__images-header">
               <span className="generator__section-title">{t("generator.reference_images")}</span>
               <div className="generator__tools">
+                <Tooltip content={t("drop.resize_upload_tooltip", { max: uploadMaxEdge })} relationship="label">
+                  <Checkbox
+                    size="medium"
+                    label={t("drop.resize_upload", { max: uploadMaxEdge })}
+                    checked={resizeUpload}
+                    onChange={(_event, data) => setResizeUpload(data.checked === true)}
+                  />
+                </Tooltip>
                 <Tooltip content={t("drop.tooltip.paste")} relationship="label">
                   <Button
                     appearance="transparent"

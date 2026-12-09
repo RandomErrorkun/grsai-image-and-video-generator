@@ -16,7 +16,15 @@
 - **3D 姿势工坊（Pose Studio）**
   - 内置离线的 Three.js + MakeHuman 3D 多角色摆姿势工作台（Brotli 压缩单文件内置），支持最多 **26 个角色**同台编辑、29 个中英双语常用姿势、2–6 头身二次元/Q 版体型与比例预设、角色一键适配镜头、OpenPose 骨架图导入与深度翻转修正。
   - 支持 5 套配色方案（Tableau10 / Tableau20 / Rainbow / CSS 148 色）与自定义染色、可定制角色标号（Index）、三点立体光照及 4 种参考图导出模态（3D 人偶、3D 人偶+骨骼、纯 OpenPose 骨架、线性深度图），并支持防遮挡单角水印与按面积占比自动缩放字号。
-  - 支持一键导出姿势参考图与 Markdown 身份锚定提示词并发送到图像/视频生成页；姿势工程保存在程序同级 `poses/` 目录并支持多级带空格子目录分类。
+  - 支持一键导出姿势参考图与 Markdown 身份锚定提示词并发送到图像/视频生成页；支持在工具栏直接从照片原地提取 3D/2D 姿势并套用到当前人偶；姿势工程保存在程序同级 `poses/` 目录并支持多级带空格子目录分类。
+- **本地 AI 提取工作台（Extract）**
+  - 采用 Rust 后端动态加载 `onnxruntime.dll`（Windows DirectML GPU 加速 + CPU 自动兜底），不下载本地模型时依然保持干净的单 `.exe` 配布。
+  - 支持 **单目深度图（Depth Anything V2 Small/Base/Large FP16）**、**2D OpenPose 骨架（DWPose 133 点身体+手+脸 / YOLO11s-Pose 轻量 17 点）** 与 **3D 全身姿势（RTMW3D-X 133 点 3D 世界坐标）** 提取。
+  - 2D/3D 骨架与深度反色均支持毫秒级实时预览调整（开关身体/双手/面部、叠加原图、置信度阈值、多人筛选），并支持一键发送结果图到图像/视频/漫画生成页参考图区，或直接将 3D/2D 姿势映射到 3D 姿势页的人偶上（默认映射序号最前的角色 A，支持多人依次应用）。
+  - 提取与缩放过程不写入历史记录数据库，且默认纯内存运行不污染 `input/` 目录（可在「设置 → 图像缩放 / 提取相关」中按需开启自动归档至 `input/YYYY-MM-DD/`，也可随时点击「保存到输出目录」手动落盘）。
+- **高保真图像缩放与分流网络代理**
+  - 内置 Rust SIMD **Lanczos3** 高保真等比缩小（自动 EXIF 方向旋正、保留 PNG Alpha 通道、自动豁免 GIF 动图与 SVG），支持在设置中分别配置「上传参考图最长边上限（默认 4096px）」与「本地提取最长边上限（默认 2048px）」，各上传区均提供独立复选框随时切换，绝不修改原图。
+  - 支持三层分流网络代理（`HTTP` / `HTTPS` / `SOCKS5` / `SOCKS5H` + 可选用户名/密码认证与一键连通性测试）：先由总开关决定是否启用代理，再可选择「全部流量走代理」或分别控制 **Grsai API 与结果下载**、**Grsai 官网同步**、**自定义大语言模型**、**模型与引擎下载** 四个分项是否走代理。
 - **漫画分页工作台**
   - 支持剧情分页脚本规划、可拖拽重排分页卡片、工程保存/读取与单页/全量出图。
   - 除默认 Grsai 中转的对话模型外，还支持配置第三方 OpenAI 兼容对话接口（自定义 Base URL / Endpoint / API Key / 附加请求体，支持 `/models` 连通测试与模型拉取）。
@@ -31,9 +39,49 @@
   - 支持单条「再获取」与「获取本页状态」：程序意外关闭后可重新接续远端仍在运行的任务，或补下载已完成任务的结果（Grsai 服务端结果查询有效期为任务完成后 2 小时）。
 - **外观与便携体验**
   - 微软 Fluent 设计风格，支持浅色 / 深色 / 跟随系统主题、自定义主题色与中/英文即时切换。
-  - 绿色便携架构：配置文件（`grsai_config.json`，分块 v2 结构）、历史库（`grsai_history.db`）、剪贴板缓存（`input/`）、姿势库（`poses/`）与默认输出目录（`output/`）均保存在程序同级目录，兼容旧版本的数据格式。
+  - 绿色便携架构：配置文件（`grsai_config.json`，分块 v2 结构）、历史库（`grsai_history.db`）、临时输入与提取归档（`input/YYYY-MM-DD/`）、本地提取模型（`models/`）、姿势库（`poses/`）与默认输出目录（`output/`）均保存在程序同级目录，兼容旧版本的数据格式。
   - 内嵌私有等宽字体 `JetBrainsMapleMono`（无需安装到系统），并支持在设置页自由调整提示词字号与姿势水印/标号面积占比。
   - 存在未完成任务时关闭窗口自动弹出二次确认，支持提交并发闸控制同时在途的提交请求数。
+
+## 本地提取模型与 `models/` 目录结构
+
+为保持绿色单 `.exe` 轻量化配布，本地提取所需的推理引擎与模型文件**不内嵌在主程序中**。你可以在「设置 → 提取相关」中探测并选择 DirectML 计算显卡（默认自动选用显存最大的硬件独显）、一键下载所需组件（支持自定义 Hugging Face 镜像站地址，留空默认直连 `https://huggingface.co`，支持代理分流与一键复制当前下载地址），也可以手动下载后按如下目录层级放入程序同级 `models/` 文件夹：
+
+```text
+<exe所在目录>/models/
+├── runtime/
+│   └── onnxruntime.dll                       # Windows x64 DirectML 版 ONNX Runtime (v1.22.0)
+├── detectors/
+│   ├── yolox_s.onnx                          # 轻量多人检测器 (~35 MB，供 DWPose 2D 与 RTMW3D 3D 共用)
+│   └── yolox_l.onnx                          # 高精多人检测器 (~207 MB，可选，供 2D/3D 共用)
+├── depth/
+│   ├── depth-anything-v2-small-fp16.onnx     # Depth Anything V2 Small FP16 (~50 MB，默认推荐)
+│   ├── depth-anything-v2-base-fp16.onnx      # Depth Anything V2 Base FP16 (~195 MB，高精细节)
+│   └── depth-anything-v2-large-fp16.onnx     # Depth Anything V2 Large FP16 (~669 MB，旗舰精度)
+├── pose2d/
+│   ├── dw-ll_ucoco_384.onnx                  # DWPose 全身 133 点（身体+双手+人脸，~134 MB，需配合 detectors）
+│   └── yolo11s-pose.onnx                     # YOLO11s-Pose 单文件轻量 17/18 点（~38 MB，无需 detector）
+└── pose3d/
+    └── rtmw3d-x-384x288.onnx                 # RTMW3D-X 全身 133 点 3D 世界坐标（~270 MB，需配合 detectors）
+```
+
+### 手动下载官方直链对照表
+
+如需手动下载放入 `models/`，可参考下表（Hugging Face 链接可将前缀 `https://huggingface.co` 替换为你的镜像站，如 `https://hf-mirror.com`）：
+
+| 本地放置路径（相对 `models/`） | 预计大小 | 官方下载地址 | 备注 |
+| --- | --- | --- | --- |
+| `runtime/onnxruntime.dll` | ~30 MB | `https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.22.0/microsoft.ml.onnxruntime.directml.1.22.0.nupkg` | `.nupkg` 为 ZIP 压缩包，解压提取其中 `runtimes/win-x64/native/onnxruntime.dll` |
+| `detectors/yolox_s.onnx` | ~35 MB | `https://huggingface.co/hr16/yolox-onnx/resolve/main/yolox_s.onnx` | DWPose 与 RTMW3D 默认共用检测器 |
+| `detectors/yolox_l.onnx` | ~207 MB | `https://huggingface.co/yzd-v/DWPose/resolve/main/yolox_l.onnx` | 高精度可选检测器 |
+| `depth/depth-anything-v2-small-fp16.onnx` | ~50 MB | `https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx` | 下载后需重命名为 `depth-anything-v2-small-fp16.onnx` |
+| `depth/depth-anything-v2-base-fp16.onnx` | ~195 MB | `https://huggingface.co/onnx-community/depth-anything-v2-base/resolve/main/onnx/model_fp16.onnx` | 下载后需重命名为 `depth-anything-v2-base-fp16.onnx` |
+| `depth/depth-anything-v2-large-fp16.onnx` | ~669 MB | `https://huggingface.co/onnx-community/depth-anything-v2-large/resolve/main/onnx/model_fp16.onnx` | 下载后需重命名为 `depth-anything-v2-large-fp16.onnx` |
+| `pose2d/dw-ll_ucoco_384.onnx` | ~134 MB | `https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx` | 全身 133 点 2D 姿势，需配合 `detectors/` |
+| `pose2d/yolo11s-pose.onnx` | ~38 MB | `https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/yolo11s-pose.onnx` | 轻量单文件 17 点 2D 姿势，无需 detector |
+| `pose3d/rtmw3d-x-384x288.onnx` | ~270 MB | `https://huggingface.co/Soykaf/RTMW3D-x/resolve/main/onnx/rtmw3d-x_8xb64_cocktail14-384x288-b0a0eab7_20240626.onnx` | 下载后需重命名为 `rtmw3d-x-384x288.onnx`，需配合 `detectors/` |
+
+> **静默完整性校验说明**：应用扫描 `models/` 时会在后台静默尝试获取远端官方 LFS SHA-256（`x-linked-etag`）进行核对；若因离线、网络波动或镜像站未返回校验头导致无法校验，默认视为**本地可用**且不拦截使用（仅在文件实际损坏导致推理失败时弹出明确报错）。
 
 ## 环境要求
 

@@ -1,7 +1,9 @@
 import type { HttpRequest, HttpOutcome } from "../core/api";
 import type { ConfigStorage } from "../core/config";
+import type { DepthExtractResult, Pose2DExtractResult, Pose3DExtractResult } from "../core/extractTypes";
 import type { SqlExecutor } from "../core/history";
 import type { PathTools } from "../core/paths";
+import type { ProxyConfig } from "../core/proxy";
 
 export type NativeTheme = "light" | "dark";
 
@@ -61,6 +63,10 @@ export interface HttpApi {
   download(url: string, destPath: string): Promise<HttpOutcome>;
   /** 可选：发轻量 HEAD 请求读取远端显式 SHA-256 校验头；不支持或失败返回 null。 */
   probeRemoteSha256?(url: string): Promise<string | null>;
+  /** 同步全局代理配置到底层 HTTP 客户端并重置连接池。 */
+  setProxy(config: ProxyConfig): Promise<void>;
+  /** 使用临时一次性客户端测试代理连通性（不修改当前全局代理状态）。 */
+  testProxy(config: ProxyConfig, targetUrl: string): Promise<HttpOutcome>;
 }
 
 /** 文件对话框里的文件类型筛选；extensions 不带点。 */
@@ -153,6 +159,99 @@ export interface PosePlatformApi {
   scanPosesDir(root: string): Promise<PoseDirScanResult>;
 }
 
+/** 图像等比缩放（Lanczos3）结果。 */
+export interface ResizedImageResult {
+  path: string;
+  bytes: Uint8Array;
+  mime: string;
+  width: number;
+  height: number;
+  resized: boolean;
+}
+
+/** 本地图像处理能力（高质量 Lanczos3 缩放，不改原图、不入历史；saveToInput=false 时纯内存处理不落盘）。 */
+export interface ImageProcApi {
+  resizeForUpload(path: string, maxEdge: number, saveToInput?: boolean): Promise<ResizedImageResult>;
+}
+
+export type LocalModelVerifyStatus = "missing" | "verified" | "unverified" | "hash_mismatch";
+
+export interface LocalModelInspectRequest {
+  id: string;
+  path: string;
+  url: string;
+  isHf: boolean;
+  verifyOnline: boolean;
+}
+
+export interface LocalModelInspectResult {
+  id: string;
+  status: LocalModelVerifyStatus;
+  sizeBytes: number;
+  localSha256: string | null;
+  remoteSha256: string | null;
+}
+
+export interface LocalModelDownloadProgress {
+  id: string;
+  downloaded: number;
+  total: number | null;
+  stage: "downloading" | "extracting" | "done" | "cancelled" | "error";
+  error: string | null;
+}
+
+export interface LocalModelsApi {
+  inspectBatch(items: readonly LocalModelInspectRequest[]): Promise<LocalModelInspectResult[]>;
+  downloadFile(params: { id: string; url: string; destPath: string; zipEntry?: string | null }): Promise<void>;
+  cancelDownload(id: string): Promise<boolean>;
+  onProgress(listener: (progress: LocalModelDownloadProgress) => void): () => void;
+}
+
+export interface GpuAdapterInfo {
+  index: number;
+  name: string;
+  vramMb: number;
+  isSoftware: boolean;
+}
+
+export interface ExtractApi {
+  listGpuAdapters(): Promise<GpuAdapterInfo[]>;
+  extractDepth(params: {
+    runtimeDll: string;
+    modelPath: string;
+    imagePath: string;
+    maxEdge: number;
+    invert: boolean;
+    epMode: string;
+    gpuDeviceId?: number;
+    saveResizedToInput?: boolean;
+    saveExtractToInput?: boolean;
+  }): Promise<DepthExtractResult>;
+  extractPose2D(params: {
+    runtimeDll: string;
+    modelId: string;
+    modelPath: string;
+    detectorPath: string | null;
+    imagePath: string;
+    maxEdge: number;
+    epMode: string;
+    gpuDeviceId?: number;
+    saveResizedToInput?: boolean;
+  }): Promise<Pose2DExtractResult>;
+  extractPose3D(params: {
+    runtimeDll: string;
+    modelPath: string;
+    detectorPath: string;
+    imagePath: string;
+    maxEdge: number;
+    epMode: string;
+    gpuDeviceId?: number;
+    saveResizedToInput?: boolean;
+  }): Promise<Pose3DExtractResult>;
+  unloadSessions(): Promise<void>;
+  saveDatedImage(kind: string, bytes: Uint8Array, ext: string): Promise<string>;
+}
+
 export interface Platform {
   readonly isTauri: boolean;
   /** 启动时准备一次：在 Tauri 里要先解析出数据目录，之后各能力才可用。 */
@@ -174,4 +273,7 @@ export interface Platform {
   readonly media: MediaApi;
   readonly previewWindow?: PreviewWindowApi;
   readonly pose: PosePlatformApi;
+  readonly imageProc: ImageProcApi;
+  readonly localModels: LocalModelsApi;
+  readonly extract: ExtractApi;
 }

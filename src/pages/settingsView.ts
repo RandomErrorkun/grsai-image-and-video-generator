@@ -5,8 +5,10 @@
  */
 import { normalizeThemeMode } from "../app/navigation";
 import { DEFAULT_CONFIG, type AppConfig, type ConfigValue } from "../core/config";
+import { normalizeExecutionProvider, normalizeModelSelection } from "../core/localModels";
 import { clampOpenUnitRatio } from "../core/poseConfig";
 import { PALETTE_NAMES, POSE_PALETTES, type BuiltinPaletteName } from "../core/posePalettes";
+import { PROXY_PORT_MAX, PROXY_PORT_MIN, normalizeProxyHost, normalizeProxyPort, normalizeProxyProtocol } from "../core/proxy";
 import { normalizeLanguage } from "../i18n";
 import { normalizePreviewMode } from "../state/preview";
 import { ACCENT_PALETTE, normalizeAccentColor } from "../theme";
@@ -34,6 +36,9 @@ export const MAX_RETRIES_RANGE: NumberRange = { min: 0, max: 100 };
 export const SUBMIT_CONCURRENCY_RANGE: NumberRange = { min: 1, max: 10 };
 export const HISTORY_ITEMS_RANGE: NumberRange = { min: 1, max: 100 };
 export const FONT_SIZE_RANGE: NumberRange = { min: 1, max: 72 };
+export const UPLOAD_MAX_EDGE_RANGE: NumberRange = { min: 256, max: 16384 };
+export const EXTRACT_MAX_EDGE_RANGE: NumberRange = { min: 256, max: 8192 };
+export const PROXY_PORT_RANGE: NumberRange = { min: PROXY_PORT_MIN, max: PROXY_PORT_MAX };
 
 /** 设置页草稿覆盖的全部配置键；点击「保存设置」时统一写入 grsai_config.json。 */
 export type SettingsDraft = Pick<
@@ -56,6 +61,30 @@ export type SettingsDraft = Pick<
   | "text_auto_wrap"
   | "pose_watermark_area_ratio"
   | "pose_label_area_ratio"
+  | "image_resize_upload_max_edge"
+  | "image_resize_on_upload"
+  | "image_resize_extract_max_edge"
+  | "image_resize_on_extract"
+  | "image_resize_save_to_input"
+  | "proxy_enabled"
+  | "proxy_all"
+  | "proxy_for_grsai_api"
+  | "proxy_for_grsai_site"
+  | "proxy_for_custom_llm"
+  | "proxy_for_models"
+  | "proxy_protocol"
+  | "proxy_host"
+  | "proxy_port"
+  | "proxy_username"
+  | "proxy_password"
+  | "hf_mirror_url"
+  | "extract_depth_model"
+  | "extract_pose2d_model"
+  | "extract_pose3d_model"
+  | "extract_detector_model"
+  | "extract_execution_provider"
+  | "extract_gpu_device_id"
+  | "extract_save_to_input"
   | "comic_custom_chat_base_url"
   | "comic_custom_chat_endpoint"
   | "comic_custom_chat_api_key"
@@ -134,6 +163,10 @@ export function readSettings(store: SettingsReader): SettingsDraft {
       | "api_base_url"
       | "api_key"
       | "grsai_site_url"
+      | "proxy_host"
+      | "proxy_username"
+      | "proxy_password"
+      | "hf_mirror_url"
       | "comic_custom_chat_base_url"
       | "comic_custom_chat_endpoint"
       | "comic_custom_chat_api_key"
@@ -147,7 +180,11 @@ export function readSettings(store: SettingsReader): SettingsDraft {
       | "history_items_per_page"
       | "text_font_size"
       | "pose_watermark_area_ratio"
-      | "pose_label_area_ratio",
+      | "pose_label_area_ratio"
+      | "image_resize_upload_max_edge"
+      | "image_resize_extract_max_edge"
+      | "proxy_port"
+      | "extract_gpu_device_id",
   ) => readNumber(store.get(key, DEFAULT_CONFIG[key]), DEFAULT_CONFIG[key]);
   return {
     language: normalizeLanguage(store.get("language", DEFAULT_CONFIG.language)),
@@ -170,6 +207,50 @@ export function readSettings(store: SettingsReader): SettingsDraft {
     text_auto_wrap: Boolean(store.get("text_auto_wrap", DEFAULT_CONFIG.text_auto_wrap)),
     pose_watermark_area_ratio: number("pose_watermark_area_ratio"),
     pose_label_area_ratio: number("pose_label_area_ratio"),
+    image_resize_upload_max_edge: number("image_resize_upload_max_edge"),
+    image_resize_on_upload: Boolean(store.get("image_resize_on_upload", DEFAULT_CONFIG.image_resize_on_upload)),
+    image_resize_extract_max_edge: number("image_resize_extract_max_edge"),
+    image_resize_on_extract: Boolean(store.get("image_resize_on_extract", DEFAULT_CONFIG.image_resize_on_extract)),
+    image_resize_save_to_input: Boolean(
+      store.get("image_resize_save_to_input", DEFAULT_CONFIG.image_resize_save_to_input),
+    ),
+    proxy_enabled: Boolean(store.get("proxy_enabled", DEFAULT_CONFIG.proxy_enabled)),
+    proxy_all: Boolean(store.get("proxy_all", DEFAULT_CONFIG.proxy_all)),
+    proxy_for_grsai_api: Boolean(store.get("proxy_for_grsai_api", DEFAULT_CONFIG.proxy_for_grsai_api)),
+    proxy_for_grsai_site: Boolean(store.get("proxy_for_grsai_site", DEFAULT_CONFIG.proxy_for_grsai_site)),
+    proxy_for_custom_llm: Boolean(store.get("proxy_for_custom_llm", DEFAULT_CONFIG.proxy_for_custom_llm)),
+    proxy_for_models: Boolean(store.get("proxy_for_models", DEFAULT_CONFIG.proxy_for_models)),
+    proxy_protocol: normalizeProxyProtocol(store.get("proxy_protocol", DEFAULT_CONFIG.proxy_protocol)),
+    proxy_host: text("proxy_host"),
+    proxy_port: normalizeProxyPort(number("proxy_port")),
+    proxy_username: text("proxy_username"),
+    proxy_password: text("proxy_password"),
+    hf_mirror_url: text("hf_mirror_url"),
+    extract_depth_model: normalizeModelSelection(
+      store.get("extract_depth_model", DEFAULT_CONFIG.extract_depth_model),
+      "depth",
+      DEFAULT_CONFIG.extract_depth_model,
+    ),
+    extract_pose2d_model: normalizeModelSelection(
+      store.get("extract_pose2d_model", DEFAULT_CONFIG.extract_pose2d_model),
+      "pose2d",
+      DEFAULT_CONFIG.extract_pose2d_model,
+    ),
+    extract_pose3d_model: normalizeModelSelection(
+      store.get("extract_pose3d_model", DEFAULT_CONFIG.extract_pose3d_model),
+      "pose3d",
+      DEFAULT_CONFIG.extract_pose3d_model,
+    ),
+    extract_detector_model: normalizeModelSelection(
+      store.get("extract_detector_model", DEFAULT_CONFIG.extract_detector_model),
+      "detector",
+      DEFAULT_CONFIG.extract_detector_model,
+    ),
+    extract_execution_provider: normalizeExecutionProvider(
+      store.get("extract_execution_provider", DEFAULT_CONFIG.extract_execution_provider),
+    ),
+    extract_gpu_device_id: Math.max(-1, Math.trunc(number("extract_gpu_device_id"))),
+    extract_save_to_input: Boolean(store.get("extract_save_to_input", DEFAULT_CONFIG.extract_save_to_input)),
     comic_custom_chat_base_url: text("comic_custom_chat_base_url"),
     comic_custom_chat_endpoint: text("comic_custom_chat_endpoint"),
     comic_custom_chat_api_key: text("comic_custom_chat_api_key"),
@@ -206,6 +287,30 @@ export function settingsToSave(draft: SettingsDraft): SettingsDraft {
       draft.pose_label_area_ratio,
       DEFAULT_CONFIG.pose_label_area_ratio,
     ),
+    image_resize_upload_max_edge: clampToRange(draft.image_resize_upload_max_edge, UPLOAD_MAX_EDGE_RANGE),
+    image_resize_on_upload: draft.image_resize_on_upload,
+    image_resize_extract_max_edge: clampToRange(draft.image_resize_extract_max_edge, EXTRACT_MAX_EDGE_RANGE),
+    image_resize_on_extract: draft.image_resize_on_extract,
+    image_resize_save_to_input: draft.image_resize_save_to_input,
+    proxy_enabled: draft.proxy_enabled,
+    proxy_all: draft.proxy_all,
+    proxy_for_grsai_api: draft.proxy_for_grsai_api,
+    proxy_for_grsai_site: draft.proxy_for_grsai_site,
+    proxy_for_custom_llm: draft.proxy_for_custom_llm,
+    proxy_for_models: draft.proxy_for_models,
+    proxy_protocol: normalizeProxyProtocol(draft.proxy_protocol),
+    proxy_host: normalizeProxyHost(draft.proxy_host),
+    proxy_port: normalizeProxyPort(draft.proxy_port),
+    proxy_username: draft.proxy_username.trim(),
+    proxy_password: draft.proxy_password,
+    hf_mirror_url: draft.hf_mirror_url.trim(),
+    extract_depth_model: normalizeModelSelection(draft.extract_depth_model, "depth", DEFAULT_CONFIG.extract_depth_model),
+    extract_pose2d_model: normalizeModelSelection(draft.extract_pose2d_model, "pose2d", DEFAULT_CONFIG.extract_pose2d_model),
+    extract_pose3d_model: normalizeModelSelection(draft.extract_pose3d_model, "pose3d", DEFAULT_CONFIG.extract_pose3d_model),
+    extract_detector_model: normalizeModelSelection(draft.extract_detector_model, "detector", DEFAULT_CONFIG.extract_detector_model),
+    extract_execution_provider: normalizeExecutionProvider(draft.extract_execution_provider),
+    extract_gpu_device_id: Math.max(-1, Math.trunc(Number.isFinite(draft.extract_gpu_device_id) ? draft.extract_gpu_device_id : -1)),
+    extract_save_to_input: draft.extract_save_to_input,
     comic_custom_chat_base_url: draft.comic_custom_chat_base_url.trim(),
     comic_custom_chat_endpoint: draft.comic_custom_chat_endpoint.trim(),
     comic_custom_chat_api_key: draft.comic_custom_chat_api_key.trim(),

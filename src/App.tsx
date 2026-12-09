@@ -23,6 +23,7 @@ import { useTr } from "./hooks/useLanguage";
 import { normalizeLanguage, setLanguage } from "./i18n";
 import AnnouncementsPage from "./pages/AnnouncementsPage";
 import ComicPage from "./pages/ComicPage";
+import ExtractPage from "./pages/ExtractPage";
 import GeneratorPage from "./pages/GeneratorPage";
 import HistoryPage from "./pages/HistoryPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -32,7 +33,8 @@ import { platform } from "./platform";
 import { runAsync } from "./platform/async";
 import { syncGrsaiSiteData } from "./state/announcements";
 import { cfg } from "./state/config";
-import { subscribePoseTransfer } from "./state/poseTransfer";
+import { refreshLocalModels } from "./state/localModels";
+import { subscribeNavigateRequest, subscribePoseTransfer } from "./state/poseTransfer";
 import { subscribeRestore } from "./state/restore";
 import { hasUnfinishedTasks, stopAllTasks } from "./state/taskLists";
 
@@ -44,14 +46,14 @@ interface Location {
   backStack: PageKey[];
 }
 
-const PAGE_COMPONENTS: Record<Exclude<PageKey, "pose">, ComponentType> = {
+const PAGE_COMPONENTS: Record<Exclude<PageKey, "pose" | "settings">, ComponentType> = {
   generator: GeneratorPage,
   video: VideoPage,
   comic: ComicPage,
+  extract: ExtractPage,
   history: HistoryPage,
   usage: UsagePage,
   announcements: AnnouncementsPage,
-  settings: SettingsPage,
 };
 
 export default function App() {
@@ -125,14 +127,16 @@ function Shell() {
     setNavMode("compact");
   };
 
-  // 启动时静默同步一次 Grsai 官网的模型可用性、积分价目表与官方公告（纯内存缓存，不阻塞启动）
+  // 启动时静默同步一次 Grsai 官网数据并扫描本地提取模型状态（纯内存缓存，不阻塞启动）
   useEffect(() => {
     runAsync(syncGrsaiSiteData({ force: true }));
+    runAsync(refreshLocalModels({ verifyOnline: true }));
   }, []);
 
-  // 历史页的「重新生成」与 3D 姿势页的「发送到图像/视频生成」：外壳切到目标页，页面监听同一事件
+  // 历史页「重新生成」、姿势/提取页跨页发送、以及页面内快捷导航跳转
   useEffect(() => subscribeRestore((request) => navigate(request.page)), []);
   useEffect(() => subscribePoseTransfer((payload) => navigate(payload.target)), []);
+  useEffect(() => subscribeNavigateRequest((page) => navigate(page)), []);
 
   const finishClose = async () => {
     setCloseConfirmOpen(false);
@@ -200,6 +204,17 @@ function Shell() {
                     <PosePage active={active} />
                   </Suspense>
                 ) : null}
+              </div>
+            );
+          }
+          if (key === "settings") {
+            return (
+              <div
+                key={key}
+                className={active ? "page-host" : "page-host page-host--hidden"}
+                aria-hidden={!active}
+              >
+                <SettingsPage active={active} />
               </div>
             );
           }

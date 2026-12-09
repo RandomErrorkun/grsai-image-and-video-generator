@@ -5,6 +5,11 @@
 /* 页面本身只做宽度的参照（滑块按页面宽度的 60% 取），滚动交给里面一层。
    卡片的底色和描边对应源项目 SettingCard.paintEvent：亮色下是 67% 的白和 7.5% 的黑 */
 .settings-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
   container-type: inline-size;
   --settings-card-bg: color-mix(in srgb, var(--surface) 67%, transparent);
   --settings-card-border: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
@@ -18,12 +23,17 @@
 
 .settings-page__scroll {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 20px;
-  height: 100%;
+  min-height: 0;
   padding: 30px;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+.settings-page__scroll--with-banner {
+  padding-bottom: 86px;
 }
 
 .settings-group {
@@ -305,4 +315,280 @@
   border: 0;
   opacity: 0;
   cursor: pointer;
+}
+
+.settings-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--settings-card-border);
+  border-radius: 8px;
+  background: var(--settings-card-bg);
+}
+
+.settings-model-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-model-row__title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-model-row__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-model-row__cat,
+.settings-model-row__size {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.settings-model-row__cat {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.settings-model-row__desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.settings-model-row__path {
+  font-family: "JetBrainsMapleMono", "Consolas", monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+
+.settings-model-row__progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.settings-model-row__progress > :first-child {
+  flex: 1;
+}
+
+.settings-model-row__progress-text {
+  flex: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.settings-model-row__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 148px;
+}
+
+.settings-model-row__actions button,
+.settings-subpage__header button,
+.settings-subpage__footer button,
+.settings-nowrap-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.model-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.model-badge--ok {
+  background: rgba(16, 124, 16, 0.16);
+  color: #107c10;
+}
+
+[data-theme="dark"] .model-badge--ok {
+  color: #6ccb5f;
+}
+
+.model-badge--warn {
+  background: rgba(209, 52, 56, 0.16);
+  color: #c50f1f;
+}
+
+[data-theme="dark"] .model-badge--warn {
+  color: #ff99a4;
+}
+
+.model-badge--busy {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.model-badge--missing {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-secondary);
+}
+
+/* 二级子视图顶栏与底栏 */
+.settings-subpage__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 30px;
+  border-bottom: 1px solid var(--settings-card-border);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+
+.settings-subpage__header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-subpage__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.settings-subpage__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-subpage__footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 30px;
+  border-top: 1px solid var(--settings-card-border);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.settings-subpage__hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.settings-subpage__footer-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 主设置页底部浮动未保存提示条 */
+.settings-dirty-banner {
+  position: absolute;
+  right: 30px;
+  bottom: 16px;
+  left: 30px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--settings-card-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 92%, var(--accent) 8%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(12px);
+}
+
+:root[data-theme="dark"] .settings-dirty-banner {
+  background: color-mix(in srgb, var(--window-bg) 88%, var(--accent) 12%);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.settings-dirty-banner__text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.settings-dirty-banner__icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.settings-proxy-tier,
+.settings-proxy-scopes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-proxy-scopes {
+  padding-left: 16px;
+}
+
+.settings-proxy-tier--disabled {
+  opacity: 0.52;
+}
+
+.settings-model-row__url-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  max-width: 560px;
+  min-width: 0;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  box-sizing: border-box;
+}
+
+.settings-model-row__url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "JetBrainsMapleMono", "Consolas", monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.9;
+  user-select: text;
+}
+
+.settings-model-row__copy-btn {
+  flex: none;
+  min-width: 26px;
 }

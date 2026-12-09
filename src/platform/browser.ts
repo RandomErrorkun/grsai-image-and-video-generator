@@ -13,7 +13,16 @@ import { createMemoryFs } from "./memoryFs";
 import { createMemoryDatabase } from "./memoryDb";
 import { createMockHttp } from "./mockApi";
 import { encodePng } from "./png";
-import type { ClipboardSnapshot, DragDropEvent, Platform, PoseDirScanResult, PoseScannedEntry } from "./types";
+import type {
+  ClipboardSnapshot,
+  DragDropEvent,
+  LocalModelDownloadProgress,
+  LocalModelInspectResult,
+  Platform,
+  PoseDirScanResult,
+  PoseScannedEntry,
+  ResizedImageResult,
+} from "./types";
 
 const DATA_DIR = "C:\\mock-data";
 const paths = createPathTools("\\");
@@ -392,6 +401,154 @@ export const browserPlatform: Platform = {
       await walk(root, "");
       folders.sort();
       return { root, folders, entries };
+    },
+  },
+
+  imageProc: {
+    async resizeForUpload(path: string, maxEdge: number): Promise<ResizedImageResult> {
+      const bytes = await fs.read(path);
+      const mime = mimeForPath(path);
+      const ext = paths.splitExt(path)[1].replace(/^\./, "").toLowerCase();
+      if (maxEdge <= 0 || ext === "gif" || ext === "svg") {
+        return { path, bytes, mime, width: 0, height: 0, resized: false };
+      }
+      return { path, bytes, mime, width: 0, height: 0, resized: false };
+    },
+  },
+
+  localModels: (() => {
+    const progressListeners = new Set<(p: LocalModelDownloadProgress) => void>();
+    const emit = (p: LocalModelDownloadProgress) => {
+      for (const listener of [...progressListeners]) listener(p);
+    };
+    return {
+      async inspectBatch(items): Promise<LocalModelInspectResult[]> {
+        const out: LocalModelInspectResult[] = [];
+        for (const item of items) {
+          const exists = await fs.isFile(item.path);
+          const sizeBytes = exists ? await fs.fileSize(item.path) : 0;
+          out.push({
+            id: item.id,
+            status: exists ? "verified" : "missing",
+            sizeBytes,
+            localSha256: null,
+            remoteSha256: null,
+          });
+        }
+        return out;
+      },
+      async downloadFile({ id, destPath }) {
+        emit({ id, downloaded: 0, total: 100, stage: "downloading", error: null });
+        await new Promise((r) => setTimeout(r, 200));
+        await fs.makeDirs(paths.dirname(destPath));
+        await fs.write(destPath, new Uint8Array([79, 78, 78, 88]));
+        emit({ id, downloaded: 100, total: 100, stage: "done", error: null });
+      },
+      async cancelDownload() {
+        return false;
+      },
+      onProgress(listener) {
+        progressListeners.add(listener);
+        return () => {
+          progressListeners.delete(listener);
+        };
+      },
+    };
+  })(),
+
+  extract: {
+    async listGpuAdapters() {
+      return [{ index: 0, name: "Mock GPU (Browser Preview)", vramMb: 8192, isSoftware: false }];
+    },
+    async extractDepth({ invert, saveExtractToInput }) {
+      const bytes = await drawMockImage(invert ? "Mock Depth (Inverted)" : "Mock Depth", 512, 512);
+      let target: string | null = null;
+      if (saveExtractToInput) {
+        const now = new Date();
+        const dateDir = now.toISOString().slice(0, 10);
+        target = paths.join(DATA_DIR, "input", dateDir, `depth_${Date.now()}_0000000000000000.png`);
+        await storeBytes(bytes, target);
+      }
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+      const imageDataUrl = `data:image/png;base64,${btoa(bin)}`;
+      return {
+        imagePath: target,
+        imageDataUrl,
+        inverted: invert,
+        width: 512,
+        height: 512,
+        provider: "Mock",
+        elapsedMs: 120,
+        resizedInput: false,
+      };
+    },
+    async extractPose2D() {
+      const body = [
+        { x: 256, y: 110, score: 0.95 }, { x: 256, y: 165, score: 0.95 },
+        { x: 210, y: 170, score: 0.93 }, { x: 185, y: 235, score: 0.9 }, { x: 170, y: 300, score: 0.88 },
+        { x: 302, y: 170, score: 0.93 }, { x: 330, y: 235, score: 0.9 }, { x: 345, y: 300, score: 0.88 },
+        { x: 228, y: 295, score: 0.92 }, { x: 224, y: 390, score: 0.9 }, { x: 220, y: 470, score: 0.87 },
+        { x: 284, y: 295, score: 0.92 }, { x: 288, y: 390, score: 0.9 }, { x: 292, y: 470, score: 0.87 },
+        { x: 244, y: 100, score: 0.9 }, { x: 268, y: 100, score: 0.9 },
+        { x: 232, y: 106, score: 0.85 }, { x: 280, y: 106, score: 0.85 },
+      ];
+      return {
+        width: 512,
+        height: 512,
+        people: [{ bbox: [150, 80, 360, 490], score: 0.95, body, leftHand: [], rightHand: [], face: [] }],
+        provider: "Mock",
+        elapsedMs: 95,
+        resizedInput: false,
+      };
+    },
+    async extractPose3D() {
+      const res2d = await browserPlatform.extract.extractPose2D({
+        runtimeDll: "",
+        modelId: "dwpose-ll-384",
+        modelPath: "",
+        detectorPath: null,
+        imagePath: "",
+        maxEdge: 2048,
+        epMode: "auto",
+      });
+      return {
+        width: 512,
+        height: 512,
+        people: [
+          {
+            ...res2d.people[0],
+            world15: {
+              hipMid: [0, 0, 0],
+              neck: [0, 0.5, 0],
+              head: [0, 0.72, 0.04],
+              ls: [0.2, 0.48, 0],
+              le: [0.32, 0.25, 0.08],
+              lw: [0.38, 0.05, 0.18],
+              rs: [-0.2, 0.48, 0],
+              re: [-0.32, 0.25, 0.08],
+              rw: [-0.38, 0.05, 0.18],
+              lh: [0.11, 0, 0],
+              lk: [0.12, -0.45, 0.04],
+              la: [0.13, -0.9, 0],
+              rh: [-0.11, 0, 0],
+              rk: [-0.12, -0.45, 0.04],
+              ra: [-0.13, -0.9, 0],
+            },
+            points2d: {},
+          },
+        ],
+        provider: "Mock",
+        elapsedMs: 140,
+        resizedInput: false,
+      };
+    },
+    unloadSessions: noop,
+    async saveDatedImage(kind: string, bytes: Uint8Array, ext: string): Promise<string> {
+      const dateDir = new Date().toISOString().slice(0, 10);
+      const target = paths.join(DATA_DIR, "input", dateDir, `${kind}_${Date.now()}_0000000000000000.${ext}`);
+      await storeBytes(bytes, target);
+      return target;
     },
   },
 };

@@ -18,6 +18,7 @@ import {
   videoSupportsFrames,
 } from "./modelCatalog";
 import { bytesToBase64, pyInt, pyStr } from "./py";
+import type { ProxyScope } from "./proxy";
 
 export const DEFAULT_API_BASE_URL = "https://grsai.dakka.com.cn";
 export const GENERATE_PATH = "/v1/api/generate";
@@ -48,6 +49,8 @@ export interface HttpRequest {
   body?: string;
   connectTimeoutSecs: number;
   readTimeoutSecs: number;
+  /** 可选代理流量分类，不传默认按 grsai_api 处理。 */
+  proxyScope?: ProxyScope;
 }
 
 /**
@@ -108,6 +111,8 @@ export interface GenerateParams {
   refVideos?: string[] | null;
   /** 参考视频逐个的附加参数，与 refVideos 按下标对应。 */
   videoOptions?: readonly VideoReferenceOption[] | null;
+  /** 可选：上传前将本地参考图等比缩小到该最长边像素以内（仅提交期生效，不落入历史记录）。 */
+  resizeMaxEdge?: number | null;
 }
 
 /** 旧模型名换成现行模型名。 */
@@ -265,6 +270,8 @@ export interface LocalFiles {
   isFile(path: string): Promise<boolean>;
   /** 读取本地文件；读不了返回 null，这一项就被丢弃。 */
   read(path: string): Promise<Uint8Array | null>;
+  /** 可选：读取并按需 Lanczos3 等比缩小本地图片（仅对 image 生效，不修改原文件）。 */
+  readImage?(path: string, maxEdge?: number | null): Promise<{ bytes: Uint8Array; mime: string } | null>;
 }
 
 /**
@@ -275,13 +282,25 @@ export async function convertPathsToDataUris(
   paths: readonly string[] | null | undefined,
   mediaKind: string,
   files: LocalFiles,
+  resizeMaxEdge?: number | null,
 ): Promise<string[] | null> {
   if (!paths) return null;
   const converted: string[] = [];
+  const effectiveMaxEdge =
+    mediaKind === "image" && typeof resizeMaxEdge === "number" && Number.isFinite(resizeMaxEdge) && resizeMaxEdge > 0
+      ? Math.trunc(resizeMaxEdge)
+      : null;
   for (const path of paths) {
     if (!(await files.isFile(path))) {
       converted.push(path);
       continue;
+    }
+    if (effectiveMaxEdge !== null && files.readImage) {
+      const processed = await files.readImage(path, effectiveMaxEdge);
+      if (processed) {
+        converted.push(`data:${processed.mime};base64,${bytesToBase64(processed.bytes)}`);
+        continue;
+      }
     }
     const bytes = await files.read(path);
     if (bytes) converted.push(bytesToDataUri(bytes, path, mediaKind));
@@ -301,10 +320,19 @@ export interface ChatMessage {
 export async function normalizeChatMessages(
   messages: readonly unknown[] | null | undefined,
   files: LocalFiles,
+  resizeMaxEdge?: number | null,
 ): Promise<unknown[]> {
   if (!messages) return [];
+  const effectiveMaxEdge =
+    typeof resizeMaxEdge === "number" && Number.isFinite(resizeMaxEdge) && resizeMaxEdge > 0
+      ? Math.trunc(resizeMaxEdge)
+      : null;
   const toDataUri = async (url: unknown): Promise<string | null> => {
     if (typeof url !== "string" || !(await files.isFile(url))) return null;
+    if (effectiveMaxEdge !== null && files.readImage) {
+      const processed = await files.readImage(url, effectiveMaxEdge);
+      if (processed) return `data:${processed.mime};base64,${bytesToBase64(processed.bytes)}`;
+    }
     const bytes = await files.read(url);
     return bytes ? bytesToDataUri(bytes, url, "image") : null;
   };
@@ -359,6 +387,7 @@ export function buildSubmitRequest(params: GenerateParams, settings: ApiSettings
     body: JSON.stringify(body),
     connectTimeoutSecs: SUBMIT_TIMEOUT_SECS,
     readTimeoutSecs: SUBMIT_TIMEOUT_SECS,
+    proxyScope: "grsai_api",
   };
 }
 
@@ -371,6 +400,7 @@ export function buildResultRequest(taskId: string, settings: ApiSettings): HttpR
     headers: bearerHeaders(settings.apiKey),
     connectTimeoutSecs: RESULT_TIMEOUT_SECS,
     readTimeoutSecs: RESULT_TIMEOUT_SECS,
+    proxyScope: "grsai_api",
   };
 }
 
@@ -392,6 +422,7 @@ export function buildChatRequest(
     body: JSON.stringify(payload),
     connectTimeoutSecs: CHAT_TIMEOUT_SECS,
     readTimeoutSecs: CHAT_TIMEOUT_SECS,
+    proxyScope: "grsai_api",
   };
 }
 
@@ -412,9 +443,9 @@ export async function prepareSubmission(
 ): Promise<PreparedSubmission | { error: string }> {
   const normalized = { ...params, model: normalizeLegacyModel(params.model) as string };
   const singleFrame = async (frame: string | null | undefined): Promise<string | undefined> =>
-    frame ? ((await convertPathsToDataUris([frame], "image", files)) ?? [undefined])[0] : undefined;
+    frame ? ((await convertPathsToDataUris([frame], "image", files, params.resizeMaxEdge)) ?? [undefined])[0] : undefined;
   const [refImageUrls, refAudios, firstFrame, lastFrame, refVideos] = await Promise.all([
-    convertPathsToDataUris(params.refImageUrls, "image", files),
+    convertPathsToDataUris(params.refImageUrls, "image", files, params.resizeMaxEdge),
     convertPathsToDataUris(params.refAudios, "audio", files),
     singleFrame(params.firstFrame),
     singleFrame(params.lastFrame),

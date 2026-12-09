@@ -1,24 +1,36 @@
 /**
- * 设置页（对应 ui/settings_page.py）。分组和卡片的版式照源项目的 SettingCardGroup / SettingCard。
- * 所有设置项（含语言、主题、主题色、预览方式、输出目录、字体字号等）均在草稿中修改，
- * 只有点击「保存设置」后才统一写入 grsai_config.json 并生效，避免误改。
+ * 设置页（对应 ui/settings_page.py，v0.3.0 升级为「主设置 + 二级子页面 + 底部浮动保存提示条」）。
+ *
+ * 交互规范：
+ * - 所有配置项均在草稿中编辑，只有点击「保存设置」（底部按钮或浮动提示条按钮）后才统一写入 grsai_config.json 并生效；
+ * - 「漫画自定义对话接口」「图像缩放」「网络代理」「本地提取模型」收拢为 4 个二级子视图，
+ *   子视图内独立暂存草稿，点击「确定」合并回主草稿并触发浮动保存提示，点击「取消」或返回则丢弃该子页修改；
+ * - 一旦发生任意修改，即使后续手动改回原值，也保持显示底部浮动保存提示条，提醒用户显式保存；
+ * - 未保存直接切换至其他顶层 Tab（进入二级子视图不算离开）时，自动放弃全部未保存修改，下次进入仍显示当前生效配置且不显示提示条。
  */
-import { useMemo, useState, type CSSProperties, type ComponentType, type FormEvent, type ReactNode } from "react";
-import { Button, Input, Slider, SpinButton, Switch } from "@fluentui/react-components";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ComponentType, type FormEvent, type ReactNode } from "react";
+import { Button, Input, ProgressBar, Slider, SpinButton, Spinner, Switch, Tooltip } from "@fluentui/react-components";
 import {
+  ArrowDownload20Regular,
+  ArrowLeft20Regular,
   ArrowSync20Regular,
   ArrowUpload20Regular,
+  ChevronRight20Regular,
   Color20Regular,
+  Copy20Regular,
   Delete20Regular,
+  Dismiss20Regular,
   Edit20Regular,
   Eye20Regular,
   Folder20Regular,
   FolderOpen20Regular,
   Globe20Regular,
   History20Regular,
+  Image20Regular,
   Info20Regular,
   PaintBrush20Regular,
   Pulse20Regular,
+  Save20Regular,
   ShieldKeyhole20Regular,
   TextAlignLeft20Regular,
   TextFont20Regular,
@@ -28,26 +40,52 @@ import { FluentSelect } from "../components/FluentSelect";
 import { notice } from "../components/Notice";
 import { buildModelsListRequest, parseModelsListResponse } from "../core/comicPlanner";
 import { DEFAULT_CONFIG } from "../core/config";
+import {
+  LOCAL_MODELS,
+  localModelsByCategory,
+  normalizeExecutionProvider,
+  resolveModelDownloadUrl,
+  type LocalModelSpec,
+} from "../core/localModels";
 import { resolveGrsaiSiteOrigin } from "../core/modelAvailability";
 import { VIP_MODELS } from "../core/modelCatalog";
 import { clampOpenUnitRatio } from "../core/poseConfig";
+import {
+  PROXY_PROTOCOLS,
+  formatProxySummary,
+  normalizeProxyConfig,
+  normalizeProxyProtocol,
+} from "../core/proxy";
 import { useTr } from "../hooks/useLanguage";
 import { languageItems, normalizeLanguage, translate } from "../i18n";
 import { platform } from "../platform";
 import { runAsync } from "../platform/async";
+import type { GpuAdapterInfo } from "../platform/types";
 import { syncGrsaiSiteData } from "../state/announcements";
-import { cfg } from "../state/config";
+import { cfg, syncHttpProxy } from "../state/config";
+import {
+  cancelModelDownload,
+  deleteLocalModel,
+  downloadModelWithDeps,
+  modelsRootDir,
+  refreshLocalModels,
+  useLocalModels,
+} from "../state/localModels";
+import { subscribeSettingsSectionRequest, type SettingsSubSection } from "../state/poseTransfer";
 import { normalizePreviewMode } from "../state/preview";
 import { resolveOutputFolder } from "../state/services";
 import { normalizeAccentColor } from "../theme";
 import {
   ACCENT_PALETTE_IDS,
   EMPTY_CUSTOM_CHAT_CONFIG,
+  EXTRACT_MAX_EDGE_RANGE,
   FONT_FAMILIES,
   FONT_SIZE_RANGE,
   HISTORY_ITEMS_RANGE,
   MAX_RETRIES_RANGE,
+  PROXY_PORT_RANGE,
   SUBMIT_CONCURRENCY_RANGE,
+  UPLOAD_MAX_EDGE_RANGE,
   accentPaletteHasSearch,
   clampDecimalToRange,
   clampToRange,
@@ -65,6 +103,46 @@ import {
 import "./SettingsPage.css";
 
 const THEME_MODES = ["auto", "light", "dark"] as const;
+
+const SUB_SECTION_KEYS: Readonly<Record<SettingsSubSection, readonly (keyof SettingsDraft)[]>> = {
+  comic_chat: [
+    "comic_custom_chat_base_url",
+    "comic_custom_chat_endpoint",
+    "comic_custom_chat_api_key",
+    "comic_custom_chat_model",
+    "comic_custom_chat_body",
+  ],
+  image_resize: [
+    "image_resize_on_upload",
+    "image_resize_upload_max_edge",
+    "image_resize_on_extract",
+    "image_resize_extract_max_edge",
+    "image_resize_save_to_input",
+  ],
+  proxy: [
+    "proxy_enabled",
+    "proxy_all",
+    "proxy_for_grsai_api",
+    "proxy_for_grsai_site",
+    "proxy_for_custom_llm",
+    "proxy_for_models",
+    "proxy_protocol",
+    "proxy_host",
+    "proxy_port",
+    "proxy_username",
+    "proxy_password",
+  ],
+  local_models: [
+    "hf_mirror_url",
+    "extract_execution_provider",
+    "extract_gpu_device_id",
+    "extract_save_to_input",
+    "extract_depth_model",
+    "extract_pose2d_model",
+    "extract_pose3d_model",
+    "extract_detector_model",
+  ],
+};
 
 interface SettingCardProps {
   icon: ComponentType<{ className?: string }>;
@@ -95,10 +173,7 @@ interface NumberRangeFieldProps {
   onChange(value: number): void;
 }
 
-/**
- * 滑块卡片，对应源项目的三张滑块卡片：数值在左，隔 10 像素是滑块。
- * 存值越界时数值照实显示、滑块停在边界（源项目的滑块也是如此），留到保存时再钳。
- */
+/** 滑块卡片，对应源项目的三张滑块卡片：数值在左，隔 10 像素是滑块。 */
 function SliderField({
   label,
   value,
@@ -128,7 +203,7 @@ function SliderField({
   );
 }
 
-/** 步进框：只收数字，提交时钳到区间。重写版新增的提交并发数用它是为了能直接打字。 */
+/** 步进框：只收数字，提交时钳到区间。 */
 function NumberField({ label, value, range, onChange }: NumberRangeFieldProps) {
   return (
     <SpinButton
@@ -139,13 +214,11 @@ function NumberField({ label, value, range, onChange }: NumberRangeFieldProps) {
       max={range.max}
       step={1}
       inputMode="numeric"
-      // 只放行数字，别的按键和粘贴一律挡在输入框外
       onBeforeInput={(event: FormEvent<HTMLInputElement>) => {
         const data = (event.nativeEvent as InputEvent).data;
         if (data && !/^\d+$/.test(data)) event.preventDefault();
       }}
       onChange={(_event, data) => {
-        // 直接打字提交时数字在 displayValue 里；输成空的或非数字就保持原值
         const next = data.value ?? parseDigits(data.displayValue);
         if (next !== null) onChange(clampToRange(next, range));
       }}
@@ -156,14 +229,16 @@ function NumberField({ label, value, range, onChange }: NumberRangeFieldProps) {
 interface FlagSwitchProps {
   label: string;
   checked: boolean;
+  disabled?: boolean;
   onChange(checked: boolean): void;
 }
 
-/** 开关带 On / Off 字样，字在指示条左边，与源项目的 SwitchSettingCard 一致（两种语言下都是英文）。 */
-function FlagSwitch({ label, checked, onChange }: FlagSwitchProps) {
+/** 开关带 On / Off 字样，字在指示条左边，与源项目的 SwitchSettingCard 一致。 */
+function FlagSwitch({ label, checked, disabled = false, onChange }: FlagSwitchProps) {
   return (
     <Switch
       checked={checked}
+      disabled={disabled}
       labelPosition="before"
       label={checked ? "On" : "Off"}
       aria-label={label}
@@ -172,10 +247,23 @@ function FlagSwitch({ label, checked, onChange }: FlagSwitchProps) {
   );
 }
 
-export default function SettingsPage() {
+export interface SettingsPageProps {
+  /** 当前主窗口是否停留在设置 Tab；切到其他顶层 Tab 时为 false，自动放弃未保存修改。 */
+  active?: boolean;
+}
+
+export default function SettingsPage({ active = true }: SettingsPageProps) {
   const t = useTr();
-  // 所有设置项均维护在草稿中，只有点击「保存设置」才写回 grsai_config.json 并生效
-  const [draft, setDraft] = useState(() => readSettings(cfg));
+
+  // 主设置草稿与显式 dirty 标志（一旦修改过，即使手动改回原值也继续提醒保存）
+  const [draft, setDraft] = useState<SettingsDraft>(() => readSettings(cfg));
+  const [dirty, setDirty] = useState(false);
+
+  // 二级子视图状态（子页草稿独立暂存，点「确定」合并回主草稿，点「取消」丢弃）
+  const [activeSub, setActiveSub] = useState<SettingsSubSection | null>(null);
+  const [subDraft, setSubDraft] = useState<SettingsDraft>(() => readSettings(cfg));
+  const [subDirty, setSubDirty] = useState(false);
+
   const [fontSizeText, setFontSizeText] = useState(() => String(draft.text_font_size));
   const [watermarkRatioText, setWatermarkRatioText] = useState(() => String(draft.pose_watermark_area_ratio));
   const [labelRatioText, setLabelRatioText] = useState(() => String(draft.pose_label_area_ratio));
@@ -187,6 +275,105 @@ export default function SettingsPage() {
     const detected = detectAccentPalette(accent);
     return detected.paletteId !== "classic" ? (detected.match?.name ?? null) : null;
   });
+
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchingSiteData, setFetchingSiteData] = useState(false);
+  const [testingProxy, setTestingProxy] = useState(false);
+  const [gpuAdapters, setGpuAdapters] = useState<GpuAdapterInfo[]>([]);
+  const [probingGpus, setProbingGpus] = useState(false);
+  const localModels = useLocalModels();
+
+  const mainScrollRef = useRef<HTMLDivElement>(null);
+  const savedScrollTopRef = useRef(0);
+  const restoreScrollPendingRef = useRef(false);
+
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const refreshGpuAdapters = useCallback(async () => {
+    setProbingGpus(true);
+    try {
+      const list = await platform.extract.listGpuAdapters();
+      setGpuAdapters(list);
+    } finally {
+      setProbingGpus(false);
+    }
+  }, []);
+
+  const resetAllFromConfig = useCallback(() => {
+    const fresh = readSettings(cfg);
+    const freshAccent = normalizeAccentColor(fresh.accent_color) ?? DEFAULT_CONFIG.accent_color.toLowerCase();
+    const detected = detectAccentPalette(freshAccent);
+    setDraft(fresh);
+    setDirty(false);
+    setActiveSub(null);
+    setSubDraft(fresh);
+    setSubDirty(false);
+    setFontSizeText(String(fresh.text_font_size));
+    setWatermarkRatioText(String(fresh.pose_watermark_area_ratio));
+    setLabelRatioText(String(fresh.pose_label_area_ratio));
+    setAccentPaletteId(detected.paletteId);
+    setAccentSearch("");
+    setAccentHexInput(freshAccent.toUpperCase());
+    setSelectedSwatchName(detected.paletteId !== "classic" ? (detected.match?.name ?? null) : null);
+    setCustomModels([]);
+  }, []);
+
+  // 切走其他顶层 Tab 时立即放弃未保存修改；切回设置 Tab 时同步当前已生效配置且不显示保存提示
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (wasActive && !active) {
+      resetAllFromConfig();
+    } else if (!wasActive && active) {
+      // 防止在外部页面通过导航栏切主题等改了 cfg，切回来时刷新正在使用的最新设置
+      const fresh = readSettings(cfg);
+      const freshAccent = normalizeAccentColor(fresh.accent_color) ?? DEFAULT_CONFIG.accent_color.toLowerCase();
+      const detected = detectAccentPalette(freshAccent);
+      setDraft(fresh);
+      setSubDraft(fresh);
+      setDirty(false);
+      setSubDirty(false);
+      setFontSizeText(String(fresh.text_font_size));
+      setWatermarkRatioText(String(fresh.pose_watermark_area_ratio));
+      setLabelRatioText(String(fresh.pose_label_area_ratio));
+      setAccentPaletteId(detected.paletteId);
+      setAccentHexInput(freshAccent.toUpperCase());
+      setSelectedSwatchName(detected.paletteId !== "classic" ? (detected.match?.name ?? null) : null);
+    }
+  }, [active, resetAllFromConfig]);
+
+  // 响应其他页面（如提取页「管理模型」）直接跳转进入某个二级子页
+  useEffect(
+    () =>
+      subscribeSettingsSectionRequest((section) => {
+        setSubDraft({ ...draftRef.current });
+        setSubDirty(false);
+        setActiveSub(section);
+        if (section === "local_models") {
+          runAsync(refreshLocalModels({ verifyOnline: true, mirrorOverride: draftRef.current.hf_mirror_url }));
+        }
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    runAsync(refreshLocalModels({ verifyOnline: true }));
+    runAsync(refreshGpuAdapters());
+  }, [refreshGpuAdapters]);
+
+  // 从二级子视图返回主设置视图时，精确恢复点击入口按钮前的滚动位置
+  useLayoutEffect(() => {
+    if (activeSub === null && restoreScrollPendingRef.current) {
+      restoreScrollPendingRef.current = false;
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = savedScrollTopRef.current;
+      }
+    }
+  }, [activeSub]);
+
   const accentEntries = useMemo(() => getAccentPaletteEntries(accentPaletteId), [accentPaletteId]);
   const filteredAccentSwatches = useMemo(
     () => filterAccentSwatches(accentEntries, accentSearch),
@@ -206,6 +393,7 @@ export default function SettingsPage() {
     }
     return null;
   }, [accent, accentEntries, accentPaletteId, globalAccentMatch, selectedSwatchName]);
+
   const accentPaletteOptions = useMemo(
     () =>
       ACCENT_PALETTE_IDS.map((id) => {
@@ -215,12 +403,89 @@ export default function SettingsPage() {
       }),
     [t],
   );
-  const [customModels, setCustomModels] = useState<string[]>([]);
-  const [fetchingModels, setFetchingModels] = useState(false);
-  const [fetchingSiteData, setFetchingSiteData] = useState(false);
 
-  const update = <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) =>
+  /** 更新主设置草稿并显式标记为已修改（即便手动改回原值也继续提示保存）。 */
+  const update = <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
+    setDirty(true);
+  };
+
+  /** 更新当前二级子视图局部草稿。 */
+  const updateSub = <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => {
+    setSubDraft((current) => ({ ...current, [key]: value }));
+    setSubDirty(true);
+  };
+
+  const openSubSection = (section: SettingsSubSection) => {
+    savedScrollTopRef.current = mainScrollRef.current?.scrollTop ?? 0;
+    setSubDraft({ ...draft });
+    setSubDirty(false);
+    setActiveSub(section);
+    if (section === "local_models") {
+      runAsync(refreshLocalModels({ verifyOnline: true, mirrorOverride: draft.hf_mirror_url }));
+      runAsync(refreshGpuAdapters());
+    }
+  };
+
+  const cancelSubSection = () => {
+    restoreScrollPendingRef.current = true;
+    setActiveSub(null);
+    setSubDirty(false);
+  };
+
+  const confirmSubSection = () => {
+    if (!activeSub) return;
+    const keys = SUB_SECTION_KEYS[activeSub];
+    setDraft((current) => {
+      const next: SettingsDraft = { ...current };
+      for (const key of keys) {
+        (next as Record<string, unknown>)[key] = subDraft[key];
+      }
+      return next;
+    });
+    if (subDirty) {
+      setDirty(true);
+    }
+    restoreScrollPendingRef.current = true;
+    setActiveSub(null);
+    setSubDirty(false);
+  };
+
+  const copyDownloadUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      notice("success", t("common.success"), t("settings.models.url_copied"));
+    } catch {
+      notice("info", t("common.info"), url);
+    }
+  };
+
+  const openModelsFolder = async () => {
+    const dir = modelsRootDir();
+    await platform.fs.makeDirs(dir);
+    await platform.opener.openPath(dir);
+  };
+
+  const startModelDownload = async (spec: LocalModelSpec) => {
+    const mirror = activeSub === "local_models" ? subDraft.hf_mirror_url : draft.hf_mirror_url;
+    const detector = activeSub === "local_models" ? subDraft.extract_detector_model : draft.extract_detector_model;
+    try {
+      await downloadModelWithDeps(spec.id, detector, mirror);
+      notice("success", t("common.success"), t("settings.models.download_done", { name: spec.name }));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.toLowerCase().includes("cancel")) {
+        notice("info", t("common.info"), t("settings.models.download_cancelled", { name: spec.name }));
+      } else {
+        notice("warning", t("common.warning"), t("settings.models.download_failed", { name: spec.name, reason: msg }));
+      }
+    }
+  };
+
+  const removeModel = async (spec: LocalModelSpec) => {
+    await deleteLocalModel(spec.id);
+    notice("info", t("common.info"), t("settings.models.deleted", { name: spec.name }));
+  };
 
   const fetchGrsaiSiteData = async (siteUrl: string) => {
     if (fetchingSiteData) return;
@@ -248,20 +513,21 @@ export default function SettingsPage() {
   };
 
   const clearCustomLlm = () => {
-    setDraft((current) => ({ ...current, ...EMPTY_CUSTOM_CHAT_CONFIG }));
+    setSubDraft((current) => ({ ...current, ...EMPTY_CUSTOM_CHAT_CONFIG }));
+    setSubDirty(true);
     setCustomModels([]);
     notice("info", t("common.info"), t("settings.comic_chat.cleared"));
   };
 
   const fetchCustomModels = async () => {
-    const baseUrl = draft.comic_custom_chat_base_url.trim();
+    const baseUrl = subDraft.comic_custom_chat_base_url.trim();
     if (!baseUrl) {
       notice("warning", t("common.warning"), t("settings.comic_chat.base_url_required"));
       return;
     }
     setFetchingModels(true);
     try {
-      const outcome = await platform.http.request(buildModelsListRequest(baseUrl, draft.comic_custom_chat_api_key));
+      const outcome = await platform.http.request(buildModelsListRequest(baseUrl, subDraft.comic_custom_chat_api_key));
       if (outcome.outcome !== "responded") {
         notice("warning", t("common.warning"), outcome.message);
         return;
@@ -272,8 +538,8 @@ export default function SettingsPage() {
         return;
       }
       setCustomModels(parsed.models);
-      if (!draft.comic_custom_chat_model.trim() && parsed.models.length > 0) {
-        update("comic_custom_chat_model", parsed.models[0]);
+      if (!subDraft.comic_custom_chat_model.trim() && parsed.models.length > 0) {
+        updateSub("comic_custom_chat_model", parsed.models[0]);
       }
       notice("success", t("common.success"), t("settings.comic_chat.models_loaded", { count: parsed.models.length }));
     } finally {
@@ -287,8 +553,35 @@ export default function SettingsPage() {
       defaultPath: String(resolveOutputFolder(draft.output_folder)),
     });
     if (!folder) return;
-    // 仅更新草稿，点「保存设置」后才写盘并生效
     update("output_folder", folder);
+  };
+
+  const testProxy = async () => {
+    if (testingProxy) return;
+    const proxy = normalizeProxyConfig({
+      enabled: true,
+      protocol: subDraft.proxy_protocol,
+      host: subDraft.proxy_host,
+      port: subDraft.proxy_port,
+      username: subDraft.proxy_username,
+      password: subDraft.proxy_password,
+    });
+    if (!proxy.host) {
+      notice("warning", t("common.warning"), t("settings.proxy.host_required"));
+      return;
+    }
+    setTestingProxy(true);
+    try {
+      const targetUrl = resolveGrsaiSiteOrigin(draft.grsai_site_url);
+      const outcome = await platform.http.testProxy(proxy, targetUrl);
+      if (outcome.outcome === "responded") {
+        notice("success", t("common.success"), t("settings.proxy.test_ok", { status: outcome.status }));
+      } else {
+        notice("warning", t("common.warning"), t("settings.proxy.test_failed", { reason: outcome.message }));
+      }
+    } finally {
+      setTestingProxy(false);
+    }
   };
 
   const save = () => {
@@ -306,24 +599,768 @@ export default function SettingsPage() {
     };
     const saved = settingsToSave(nextDraft);
     for (const [key, value] of Object.entries(saved)) cfg.set(key, value);
-    // 放行新输出目录
+    runAsync(
+      syncHttpProxy(
+        normalizeProxyConfig({
+          enabled: saved.proxy_enabled,
+          allTraffic: saved.proxy_all,
+          forGrsaiApi: saved.proxy_for_grsai_api,
+          forGrsaiSite: saved.proxy_for_grsai_site,
+          forCustomLlm: saved.proxy_for_custom_llm,
+          forModels: saved.proxy_for_models,
+          protocol: saved.proxy_protocol,
+          host: saved.proxy_host,
+          port: saved.proxy_port,
+          username: saved.proxy_username,
+          password: saved.proxy_password,
+        }),
+      ),
+    );
     runAsync(platform.media.allow([String(resolveOutputFolder(saved.output_folder))], true));
     setDraft(saved);
+    setSubDraft(saved);
+    setDirty(false);
+    setSubDirty(false);
     setAccentHexInput(saved.accent_color.toUpperCase());
     setFontSizeText(String(saved.text_font_size));
     setWatermarkRatioText(String(saved.pose_watermark_area_ratio));
     setLabelRatioText(String(saved.pose_label_area_ratio));
     const savedLang = normalizeLanguage(saved.language);
     notice("success", translate(savedLang, "settings.saved_title"), translate(savedLang, "settings.saved_content"));
-    // 只有点击「保存设置」且官网地址确实发生变化时才自动重抓，绝不在打字编辑过程中反复触发
     if (resolveGrsaiSiteOrigin(saved.grsai_site_url) !== previousOrigin) {
       runAsync(fetchGrsaiSiteData(saved.grsai_site_url));
     }
   };
 
+  // 主设置页 4 张二级子页入口的摘要文本
+  const comicSummary = draft.comic_custom_chat_base_url.trim()
+    ? t("settings.sub.summary.comic_set", {
+        target: draft.comic_custom_chat_model.trim() || draft.comic_custom_chat_base_url.trim(),
+      })
+    : t("settings.sub.summary.comic_unset");
+
+  const resizeSummary = t("settings.sub.summary.resize", {
+    upload: draft.image_resize_on_upload
+      ? t("settings.sub.summary.resize_on", { max: draft.image_resize_upload_max_edge })
+      : t("settings.sub.summary.resize_off"),
+    extract: draft.image_resize_on_extract
+      ? t("settings.sub.summary.resize_on", { max: draft.image_resize_extract_max_edge })
+      : t("settings.sub.summary.resize_off"),
+  });
+
+  const proxySummary = draft.proxy_enabled
+    ? t("settings.sub.summary.proxy_on", {
+        summary: formatProxySummary(
+          normalizeProxyConfig({
+            enabled: draft.proxy_enabled,
+            allTraffic: draft.proxy_all,
+            forGrsaiApi: draft.proxy_for_grsai_api,
+            forGrsaiSite: draft.proxy_for_grsai_site,
+            forCustomLlm: draft.proxy_for_custom_llm,
+            forModels: draft.proxy_for_models,
+            protocol: draft.proxy_protocol,
+            host: draft.proxy_host,
+            port: draft.proxy_port,
+            username: draft.proxy_username,
+            password: draft.proxy_password,
+          }),
+        ),
+      })
+    : t("settings.sub.summary.proxy_off");
+
+  const gpuSelectOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      { value: "-1", label: t("settings.models.gpu.auto") },
+    ];
+    for (const gpu of gpuAdapters) {
+      const mem = gpu.vramMb > 0 ? ` (${gpu.vramMb} MB)` : "";
+      opts.push({ value: String(gpu.index), label: `#${gpu.index}: ${gpu.name}${mem}` });
+    }
+    return opts;
+  }, [gpuAdapters, t]);
+
+  const activeGpuLabel = useMemo(() => {
+    if (draft.extract_execution_provider === "cpu") return "CPU";
+    if (draft.extract_gpu_device_id < 0) return "Auto GPU";
+    const found = gpuAdapters.find((g) => g.index === draft.extract_gpu_device_id);
+    return found ? `#${found.index} ${found.name}` : `GPU #${draft.extract_gpu_device_id}`;
+  }, [draft.extract_execution_provider, draft.extract_gpu_device_id, gpuAdapters]);
+
+  const installedModelsCount = LOCAL_MODELS.filter((m) => {
+    const st = localModels.entries[m.id]?.status ?? "missing";
+    return st !== "missing";
+  }).length;
+  const modelsSummary = t("settings.sub.summary.models", {
+    ready: installedModelsCount,
+    total: LOCAL_MODELS.length,
+    ep: activeGpuLabel,
+  });
+
+  // ======================= 二级子视图渲染 =======================
+  if (activeSub !== null) {
+    const subTitleKey =
+      activeSub === "comic_chat"
+        ? "settings.comic_chat"
+        : activeSub === "image_resize"
+          ? "settings.image_resize"
+          : activeSub === "proxy"
+            ? "settings.proxy"
+            : "settings.models";
+
+    return (
+      <div className="page settings-page settings-page--sub">
+        <div className="settings-subpage__header">
+          <div className="settings-subpage__header-left">
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<ArrowLeft20Regular />}
+              onClick={cancelSubSection}
+            >
+              {t("settings.sub.back")}
+            </Button>
+            <h2 className="settings-subpage__title">{t(subTitleKey)}</h2>
+          </div>
+          <div className="settings-subpage__header-actions">
+            {activeSub === "comic_chat" ? (
+              <Button size="small" appearance="subtle" icon={<Delete20Regular />} onClick={clearCustomLlm}>
+                {t("settings.comic_chat.clear")}
+              </Button>
+            ) : null}
+            {activeSub === "local_models" ? (
+              <>
+                <Button
+                  size="small"
+                  appearance="subtle"
+                  icon={<FolderOpen20Regular />}
+                  onClick={() => runAsync(openModelsFolder())}
+                >
+                  {t("settings.models.open_dir")}
+                </Button>
+                <Button
+                  size="small"
+                  appearance="subtle"
+                  icon={<ArrowSync20Regular />}
+                  disabled={localModels.refreshing}
+                  onClick={() =>
+                    runAsync(refreshLocalModels({ verifyOnline: true, mirrorOverride: subDraft.hf_mirror_url }))
+                  }
+                >
+                  {localModels.refreshing ? t("settings.models.refreshing") : t("settings.models.refresh")}
+                </Button>
+              </>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="settings-page__scroll">
+          {activeSub === "comic_chat" ? (
+            <div className="settings-group__cards">
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.comic_chat.base_url.title")}
+                content={t("settings.comic_chat.base_url.content")}
+              >
+                <Input
+                  className="settings-card__input"
+                  aria-label={t("settings.comic_chat.base_url.title")}
+                  placeholder="https://api.openai.com/v1"
+                  value={subDraft.comic_custom_chat_base_url}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(_event, data) => updateSub("comic_custom_chat_base_url", data.value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.comic_chat.endpoint.title")}
+                content={t("settings.comic_chat.endpoint.content")}
+              >
+                <Input
+                  className="settings-card__input"
+                  aria-label={t("settings.comic_chat.endpoint.title")}
+                  placeholder="/chat/completions"
+                  value={subDraft.comic_custom_chat_endpoint}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(_event, data) => updateSub("comic_custom_chat_endpoint", data.value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={ShieldKeyhole20Regular}
+                title={t("settings.comic_chat.api_key.title")}
+                content={t("settings.comic_chat.api_key.content")}
+              >
+                <form autoComplete="off" onSubmit={(event) => event.preventDefault()}>
+                  <Input
+                    className="settings-card__input"
+                    type="password"
+                    aria-label={t("settings.comic_chat.api_key.title")}
+                    value={subDraft.comic_custom_chat_api_key}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(_event, data) => updateSub("comic_custom_chat_api_key", data.value)}
+                  />
+                </form>
+              </SettingCard>
+              <SettingCard
+                icon={Edit20Regular}
+                title={t("settings.comic_chat.model.title")}
+                content={t("settings.comic_chat.model.content")}
+              >
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  {customModels.length > 0 ? (
+                    <FluentSelect
+                      className="settings-card__select"
+                      ariaLabel={t("settings.comic_chat.model.title")}
+                      value={subDraft.comic_custom_chat_model}
+                      placeholder="--"
+                      options={customModels}
+                      onChange={(value) => {
+                        if (value) updateSub("comic_custom_chat_model", value);
+                      }}
+                    />
+                  ) : (
+                    <Input
+                      className="settings-card__select"
+                      aria-label={t("settings.comic_chat.model.title")}
+                      value={subDraft.comic_custom_chat_model}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(_event, data) => updateSub("comic_custom_chat_model", data.value)}
+                    />
+                  )}
+                  <Button disabled={fetchingModels} onClick={() => runAsync(fetchCustomModels())}>
+                    {t("settings.comic_chat.fetch_models")}
+                  </Button>
+                </div>
+              </SettingCard>
+              <SettingCard
+                icon={Edit20Regular}
+                title={t("settings.comic_chat.body.title")}
+                content={t("settings.comic_chat.body.content")}
+              >
+                <Input
+                  className="settings-card__input"
+                  aria-label={t("settings.comic_chat.body.title")}
+                  placeholder='{"temperature": 0.8}'
+                  value={subDraft.comic_custom_chat_body}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(_event, data) => updateSub("comic_custom_chat_body", data.value)}
+                />
+              </SettingCard>
+            </div>
+          ) : null}
+
+          {activeSub === "image_resize" ? (
+            <div className="settings-group__cards">
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.image_resize.upload_enabled.title")}
+                content={t("settings.image_resize.upload_enabled.content")}
+              >
+                <FlagSwitch
+                  label={t("settings.image_resize.upload_enabled.title")}
+                  checked={subDraft.image_resize_on_upload}
+                  onChange={(checked) => updateSub("image_resize_on_upload", checked)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.image_resize.upload_max_edge.title")}
+                content={t("settings.image_resize.upload_max_edge.content")}
+              >
+                <NumberField
+                  label={t("settings.image_resize.upload_max_edge.title")}
+                  value={subDraft.image_resize_upload_max_edge}
+                  range={UPLOAD_MAX_EDGE_RANGE}
+                  onChange={(value) => updateSub("image_resize_upload_max_edge", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.image_resize.extract_enabled.title")}
+                content={t("settings.image_resize.extract_enabled.content")}
+              >
+                <FlagSwitch
+                  label={t("settings.image_resize.extract_enabled.title")}
+                  checked={subDraft.image_resize_on_extract}
+                  onChange={(checked) => updateSub("image_resize_on_extract", checked)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.image_resize.extract_max_edge.title")}
+                content={t("settings.image_resize.extract_max_edge.content")}
+              >
+                <NumberField
+                  label={t("settings.image_resize.extract_max_edge.title")}
+                  value={subDraft.image_resize_extract_max_edge}
+                  range={EXTRACT_MAX_EDGE_RANGE}
+                  onChange={(value) => updateSub("image_resize_extract_max_edge", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Folder20Regular}
+                title={t("settings.image_resize.save_to_input.title")}
+                content={t("settings.image_resize.save_to_input.content")}
+              >
+                <FlagSwitch
+                  label={t("settings.image_resize.save_to_input.title")}
+                  checked={subDraft.image_resize_save_to_input}
+                  onChange={(checked) => updateSub("image_resize_save_to_input", checked)}
+                />
+              </SettingCard>
+            </div>
+          ) : null}
+
+          {activeSub === "proxy" ? (
+            <div className="settings-group__cards">
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.proxy.enabled.title")}
+                content={t("settings.proxy.enabled.content")}
+              >
+                <FlagSwitch
+                  label={t("settings.proxy.enabled.title")}
+                  checked={subDraft.proxy_enabled}
+                  onChange={(checked) => updateSub("proxy_enabled", checked)}
+                />
+              </SettingCard>
+              <div className={subDraft.proxy_enabled ? "settings-proxy-tier" : "settings-proxy-tier settings-proxy-tier--disabled"}>
+                <SettingCard
+                  icon={Globe20Regular}
+                  title={t("settings.proxy.all.title")}
+                  content={t("settings.proxy.all.content")}
+                >
+                  <FlagSwitch
+                    label={t("settings.proxy.all.title")}
+                    checked={subDraft.proxy_all}
+                    disabled={!subDraft.proxy_enabled}
+                    onChange={(checked) => updateSub("proxy_all", checked)}
+                  />
+                </SettingCard>
+                <div
+                  className={
+                    subDraft.proxy_enabled && !subDraft.proxy_all
+                      ? "settings-proxy-scopes"
+                      : "settings-proxy-scopes settings-proxy-tier--disabled"
+                  }
+                >
+                  <SettingCard
+                    icon={Globe20Regular}
+                    title={t("settings.proxy.scope_grsai_api.title")}
+                    content={t("settings.proxy.scope_grsai_api.content")}
+                  >
+                    <FlagSwitch
+                      label={t("settings.proxy.scope_grsai_api.title")}
+                      checked={subDraft.proxy_for_grsai_api}
+                      disabled={!subDraft.proxy_enabled || subDraft.proxy_all}
+                      onChange={(checked) => updateSub("proxy_for_grsai_api", checked)}
+                    />
+                  </SettingCard>
+                  <SettingCard
+                    icon={Globe20Regular}
+                    title={t("settings.proxy.scope_grsai_site.title")}
+                    content={t("settings.proxy.scope_grsai_site.content")}
+                  >
+                    <FlagSwitch
+                      label={t("settings.proxy.scope_grsai_site.title")}
+                      checked={subDraft.proxy_for_grsai_site}
+                      disabled={!subDraft.proxy_enabled || subDraft.proxy_all}
+                      onChange={(checked) => updateSub("proxy_for_grsai_site", checked)}
+                    />
+                  </SettingCard>
+                  <SettingCard
+                    icon={Edit20Regular}
+                    title={t("settings.proxy.scope_custom_llm.title")}
+                    content={t("settings.proxy.scope_custom_llm.content")}
+                  >
+                    <FlagSwitch
+                      label={t("settings.proxy.scope_custom_llm.title")}
+                      checked={subDraft.proxy_for_custom_llm}
+                      disabled={!subDraft.proxy_enabled || subDraft.proxy_all}
+                      onChange={(checked) => updateSub("proxy_for_custom_llm", checked)}
+                    />
+                  </SettingCard>
+                  <SettingCard
+                    icon={ArrowDownload20Regular}
+                    title={t("settings.proxy.scope_models.title")}
+                    content={t("settings.proxy.scope_models.content")}
+                  >
+                    <FlagSwitch
+                      label={t("settings.proxy.scope_models.title")}
+                      checked={subDraft.proxy_for_models}
+                      disabled={!subDraft.proxy_enabled || subDraft.proxy_all}
+                      onChange={(checked) => updateSub("proxy_for_models", checked)}
+                    />
+                  </SettingCard>
+                </div>
+              </div>
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.proxy.protocol.title")}
+                content={t("settings.proxy.protocol.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.proxy_protocol}
+                  options={PROXY_PROTOCOLS.map((proto) => ({ value: proto, label: proto.toUpperCase() }))}
+                  ariaLabel={t("settings.proxy.protocol.title")}
+                  onChange={(value) => updateSub("proxy_protocol", normalizeProxyProtocol(value))}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.proxy.host.title")}
+                content={t("settings.proxy.host.content")}
+              >
+                <Input
+                  className="settings-card__input"
+                  aria-label={t("settings.proxy.host.title")}
+                  placeholder="127.0.0.1"
+                  value={subDraft.proxy_host}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(_event, data) => updateSub("proxy_host", data.value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.proxy.port.title")}
+                content={t("settings.proxy.port.content")}
+              >
+                <NumberField
+                  label={t("settings.proxy.port.title")}
+                  value={subDraft.proxy_port}
+                  range={PROXY_PORT_RANGE}
+                  onChange={(value) => updateSub("proxy_port", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={ShieldKeyhole20Regular}
+                title={t("settings.proxy.username.title")}
+                content={t("settings.proxy.username.content")}
+              >
+                <Input
+                  className="settings-card__input"
+                  aria-label={t("settings.proxy.username.title")}
+                  value={subDraft.proxy_username}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(_event, data) => updateSub("proxy_username", data.value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={ShieldKeyhole20Regular}
+                title={t("settings.proxy.password.title")}
+                content={t("settings.proxy.password.content")}
+              >
+                <form autoComplete="off" onSubmit={(event) => event.preventDefault()}>
+                  <Input
+                    className="settings-card__input"
+                    type="password"
+                    aria-label={t("settings.proxy.password.title")}
+                    value={subDraft.proxy_password}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(_event, data) => updateSub("proxy_password", data.value)}
+                  />
+                </form>
+              </SettingCard>
+              <SettingCard
+                icon={Pulse20Regular}
+                title={t("settings.proxy.test.title")}
+                content={t("settings.proxy.test.content")}
+              >
+                <Button disabled={testingProxy} onClick={() => runAsync(testProxy())}>
+                  {testingProxy ? t("settings.proxy.testing") : t("settings.proxy.test_btn")}
+                </Button>
+              </SettingCard>
+            </div>
+          ) : null}
+
+          {activeSub === "local_models" ? (
+            <div className="settings-group__cards">
+              <SettingCard
+                icon={Globe20Regular}
+                title={t("settings.models.mirror.title")}
+                content={t("settings.models.mirror.content")}
+              >
+                <Input
+                  className="settings-card__input"
+                  aria-label={t("settings.models.mirror.title")}
+                  placeholder="https://huggingface.co (e.g. https://hf-mirror.com)"
+                  value={subDraft.hf_mirror_url}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(_event, data) => updateSub("hf_mirror_url", data.value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Pulse20Regular}
+                title={t("settings.models.ep.title")}
+                content={t("settings.models.ep.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.extract_execution_provider}
+                  options={[
+                    { value: "auto", label: t("settings.models.ep.auto") },
+                    { value: "cpu", label: t("settings.models.ep.cpu") },
+                  ]}
+                  ariaLabel={t("settings.models.ep.title")}
+                  onChange={(value) => updateSub("extract_execution_provider", normalizeExecutionProvider(value))}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Pulse20Regular}
+                title={t("settings.models.gpu.title")}
+                content={
+                  gpuAdapters.length > 0
+                    ? t("settings.models.gpu.content")
+                    : t("settings.models.gpu_none")
+                }
+              >
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <FluentSelect
+                    className="settings-card__select"
+                    value={String(subDraft.extract_gpu_device_id)}
+                    options={gpuSelectOptions}
+                    disabled={subDraft.extract_execution_provider === "cpu"}
+                    ariaLabel={t("settings.models.gpu.title")}
+                    onChange={(value) => {
+                      const n = Number(value);
+                      updateSub("extract_gpu_device_id", Number.isFinite(n) ? Math.trunc(n) : -1);
+                    }}
+                  />
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    className="settings-nowrap-btn"
+                    icon={<ArrowSync20Regular />}
+                    disabled={probingGpus}
+                    onClick={() => runAsync(refreshGpuAdapters())}
+                  >
+                    {t("settings.models.gpu.refresh")}
+                  </Button>
+                </div>
+              </SettingCard>
+              <SettingCard
+                icon={Folder20Regular}
+                title={t("settings.models.save_to_input.title")}
+                content={t("settings.models.save_to_input.content")}
+              >
+                <FlagSwitch
+                  label={t("settings.models.save_to_input.title")}
+                  checked={subDraft.extract_save_to_input}
+                  onChange={(checked) => updateSub("extract_save_to_input", checked)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.models.active_depth.title")}
+                content={t("settings.models.active_depth.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.extract_depth_model}
+                  options={localModelsByCategory("depth").map((m) => ({ value: m.id, label: m.name }))}
+                  ariaLabel={t("settings.models.active_depth.title")}
+                  onChange={(value) => updateSub("extract_depth_model", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.models.active_pose2d.title")}
+                content={t("settings.models.active_pose2d.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.extract_pose2d_model}
+                  options={localModelsByCategory("pose2d").map((m) => ({ value: m.id, label: m.name }))}
+                  ariaLabel={t("settings.models.active_pose2d.title")}
+                  onChange={(value) => updateSub("extract_pose2d_model", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.models.active_pose3d.title")}
+                content={t("settings.models.active_pose3d.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.extract_pose3d_model}
+                  options={localModelsByCategory("pose3d").map((m) => ({ value: m.id, label: m.name }))}
+                  ariaLabel={t("settings.models.active_pose3d.title")}
+                  onChange={(value) => updateSub("extract_pose3d_model", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.models.active_detector.title")}
+                content={t("settings.models.active_detector.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.extract_detector_model}
+                  options={localModelsByCategory("detector").map((m) => ({ value: m.id, label: m.name }))}
+                  ariaLabel={t("settings.models.active_detector.title")}
+                  onChange={(value) => updateSub("extract_detector_model", value)}
+                />
+              </SettingCard>
+
+              <div className="settings-models-list">
+                {LOCAL_MODELS.map((spec) => {
+                  const entry = localModels.entries[spec.id];
+                  const status = entry?.status ?? "missing";
+                  const downloading = entry?.downloading === true;
+                  const verifying = !downloading && entry?.verifying === true;
+                  const ratio =
+                    entry && entry.total && entry.total > 0
+                      ? Math.min(1, entry.downloaded / entry.total)
+                      : undefined;
+                  const sizeLabel =
+                    entry && entry.sizeBytes > 0
+                      ? `${(entry.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                      : `~${spec.approxSizeMB} MB`;
+                  const statusKey =
+                    downloading
+                      ? entry?.stage === "extracting"
+                        ? "settings.models.status.extracting"
+                        : "settings.models.status.downloading"
+                      : verifying
+                        ? "settings.models.status.verifying"
+                        : status === "verified"
+                          ? "settings.models.status.verified"
+                          : status === "unverified"
+                            ? "settings.models.status.unverified"
+                            : status === "hash_mismatch"
+                              ? "settings.models.status.mismatch"
+                              : "settings.models.status.missing";
+                  const statusClass =
+                    downloading || verifying
+                      ? "model-badge model-badge--busy"
+                      : status === "verified" || status === "unverified"
+                        ? "model-badge model-badge--ok"
+                        : status === "hash_mismatch"
+                          ? "model-badge model-badge--warn"
+                          : "model-badge model-badge--missing";
+                  const downloadUrl = resolveModelDownloadUrl(spec, subDraft.hf_mirror_url);
+                  return (
+                    <div key={spec.id} className="settings-model-row">
+                      <div className="settings-model-row__main">
+                        <div className="settings-model-row__title-line">
+                          <span className="settings-model-row__name">{spec.name}</span>
+                          <span className="settings-model-row__cat">{t(`settings.models.cat.${spec.category}`)}</span>
+                          <span className={statusClass}>{t(statusKey)}</span>
+                          <span className="settings-model-row__size">{sizeLabel}</span>
+                        </div>
+                        <div className="settings-model-row__desc">{t(spec.descriptionKey)}</div>
+                        <div className="settings-model-row__path">{`models/${spec.relativePath}`}</div>
+                        <div className="settings-model-row__url-line">
+                          <span className="settings-model-row__url" title={downloadUrl}>{downloadUrl}</span>
+                          <Tooltip content={t("settings.models.copy_url")} relationship="label">
+                            <Button
+                              size="small"
+                              appearance="subtle"
+                              className="settings-model-row__copy-btn"
+                              icon={<Copy20Regular />}
+                              aria-label={t("settings.models.copy_url")}
+                              onClick={() => runAsync(copyDownloadUrl(downloadUrl))}
+                            />
+                          </Tooltip>
+                        </div>
+                        {downloading || verifying ? (
+                          <div className="settings-model-row__progress">
+                            <ProgressBar value={verifying ? undefined : ratio} />
+                            <span className="settings-model-row__progress-text">
+                              {verifying
+                                ? t("settings.models.status.verifying")
+                                : entry?.stage === "extracting"
+                                  ? t("settings.models.status.extracting")
+                                  : entry?.total
+                                    ? `${(entry.downloaded / (1024 * 1024)).toFixed(1)} / ${(entry.total / (1024 * 1024)).toFixed(1)} MB`
+                                    : `${((entry?.downloaded ?? 0) / (1024 * 1024)).toFixed(1)} MB`}
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="settings-model-row__actions">
+                        {downloading ? (
+                          <Button
+                            size="small"
+                            appearance="subtle"
+                            icon={<Dismiss20Regular />}
+                            onClick={() => runAsync(cancelModelDownload(spec.id))}
+                          >
+                            {t("settings.models.cancel")}
+                          </Button>
+                        ) : verifying ? (
+                          <Button
+                            size="small"
+                            appearance="subtle"
+                            disabled
+                            icon={<Spinner size="tiny" />}
+                          >
+                            {t("settings.models.status.verifying")}
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              size="small"
+                              appearance={status === "missing" || status === "hash_mismatch" ? "primary" : "subtle"}
+                              icon={<ArrowDownload20Regular />}
+                              onClick={() => runAsync(startModelDownload(spec))}
+                            >
+                              {status === "missing"
+                                ? t("settings.models.download")
+                                : t("settings.models.redownload")}
+                            </Button>
+                            {status !== "missing" ? (
+                              <Button
+                                size="small"
+                                appearance="subtle"
+                                icon={<Delete20Regular />}
+                                onClick={() => runAsync(removeModel(spec))}
+                              >
+                                {t("settings.models.delete")}
+                              </Button>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="settings-subpage__footer">
+          <span className="settings-subpage__hint">{t("settings.sub.staged_hint")}</span>
+          <div className="settings-subpage__footer-actions">
+            <Button appearance="secondary" onClick={cancelSubSection}>
+              {t("settings.sub.cancel")}
+            </Button>
+            <Button appearance="primary" onClick={confirmSubSection}>
+              {t("settings.sub.confirm")}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ======================= 主设置视图渲染 =======================
   return (
     <div className="page settings-page">
-      <div className="settings-page__scroll">
+      <div
+        ref={mainScrollRef}
+        className={dirty ? "settings-page__scroll settings-page__scroll--with-banner" : "settings-page__scroll"}
+      >
         <section className="settings-group">
           <h2 className="settings-group__title">{t("settings.general")}</h2>
           <div className="settings-group__cards">
@@ -369,7 +1406,6 @@ export default function SettingsPage() {
                       setSelectedSwatchName(null);
                     }}
                   />
-                  {/* 保留系统取色器 + 手动 HEX 输入，随时自定义任意主题色 */}
                   <label
                     className={inAnyPalette ? "accent-swatch accent-swatch--custom" : "accent-swatch accent-swatch--custom accent-swatch--active"}
                     title={`${t("settings.accent_color.custom")} (${accent.toUpperCase()})`}
@@ -397,6 +1433,7 @@ export default function SettingsPage() {
                     onChange={(_event, data) => {
                       const raw = data.value;
                       setAccentHexInput(raw);
+                      setDirty(true);
                       const trimmed = raw.trim();
                       if (/^#?[0-9a-f]{6}$/i.test(trimmed)) {
                         const normalized = normalizeAccentColor(trimmed.startsWith("#") ? trimmed : `#${trimmed}`);
@@ -411,7 +1448,7 @@ export default function SettingsPage() {
                       const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
                       const normalized = normalizeAccentColor(candidate);
                       if (normalized) {
-                        update("accent_color", normalized);
+                        if (normalized !== accent) update("accent_color", normalized);
                         setAccentHexInput(normalized.toUpperCase());
                         setSelectedSwatchName(null);
                       } else {
@@ -444,7 +1481,7 @@ export default function SettingsPage() {
                     {(() => {
                       const firstMatchName = accentEntries.find((item) => item.hex === accent)?.name;
                       return filteredAccentSwatches.map((entry) => {
-                        const active =
+                        const activeSwatch =
                           entry.hex === accent &&
                           (selectedSwatchName ? entry.name === selectedSwatchName : firstMatchName === entry.name);
                         const tooltip =
@@ -456,10 +1493,10 @@ export default function SettingsPage() {
                             key={`${accentPaletteId}-${entry.name}`}
                             type="button"
                             role="radio"
-                            aria-checked={active}
+                            aria-checked={activeSwatch}
                             aria-label={tooltip}
                             title={tooltip}
-                            className={active ? "accent-swatch accent-swatch--active" : "accent-swatch"}
+                            className={activeSwatch ? "accent-swatch accent-swatch--active" : "accent-swatch"}
                             style={{ "--swatch": entry.hex } as CSSProperties}
                             onClick={() => {
                               update("accent_color", entry.hex);
@@ -566,6 +1603,7 @@ export default function SettingsPage() {
                   const next = data.value;
                   if (next === "" || /^\d*\.?\d*$/.test(next)) {
                     setFontSizeText(next);
+                    setDirty(true);
                     const parsed = parseDecimalInput(next);
                     if (parsed !== null) {
                       update("text_font_size", parsed);
@@ -575,7 +1613,7 @@ export default function SettingsPage() {
                 onBlur={() => {
                   const parsed = parseDecimalInput(fontSizeText);
                   const clamped = clampDecimalToRange(parsed ?? draft.text_font_size, FONT_SIZE_RANGE);
-                  update("text_font_size", clamped);
+                  if (clamped !== draft.text_font_size) update("text_font_size", clamped);
                   setFontSizeText(String(clamped));
                 }}
               />
@@ -614,6 +1652,7 @@ export default function SettingsPage() {
                   const next = data.value;
                   if (next === "" || /^(?:0(?:\.\d{0,4})?|\.\d{0,4})$/.test(next)) {
                     setWatermarkRatioText(next);
+                    setDirty(true);
                     const parsed = parseDecimalInput(next);
                     if (parsed !== null && parsed > 0 && parsed < 1) {
                       update("pose_watermark_area_ratio", parsed);
@@ -626,7 +1665,7 @@ export default function SettingsPage() {
                     parsed ?? draft.pose_watermark_area_ratio,
                     DEFAULT_CONFIG.pose_watermark_area_ratio,
                   );
-                  update("pose_watermark_area_ratio", clamped);
+                  if (clamped !== draft.pose_watermark_area_ratio) update("pose_watermark_area_ratio", clamped);
                   setWatermarkRatioText(String(clamped));
                 }}
               />
@@ -649,6 +1688,7 @@ export default function SettingsPage() {
                   const next = data.value;
                   if (next === "" || /^(?:0(?:\.\d{0,4})?|\.\d{0,4})$/.test(next)) {
                     setLabelRatioText(next);
+                    setDirty(true);
                     const parsed = parseDecimalInput(next);
                     if (parsed !== null && parsed > 0 && parsed < 1) {
                       update("pose_label_area_ratio", parsed);
@@ -661,7 +1701,7 @@ export default function SettingsPage() {
                     parsed ?? draft.pose_label_area_ratio,
                     DEFAULT_CONFIG.pose_label_area_ratio,
                   );
-                  update("pose_label_area_ratio", clamped);
+                  if (clamped !== draft.pose_label_area_ratio) update("pose_label_area_ratio", clamped);
                   setLabelRatioText(String(clamped));
                 }}
               />
@@ -672,7 +1712,7 @@ export default function SettingsPage() {
         <section className="settings-group">
           <h2 className="settings-group__title">{t("settings.api")}</h2>
           <div className="settings-group__cards">
-            <SettingCard icon={Globe20Regular} title={t("settings.api_url.title")}>
+            <SettingCard icon={Globe20Regular} title={t("settings.api_url.title")} content={t("settings.api_url.content")}>
               <Input
                 className="settings-card__input"
                 aria-label={t("settings.api_url.title")}
@@ -683,7 +1723,6 @@ export default function SettingsPage() {
               />
             </SettingCard>
             <SettingCard icon={ShieldKeyhole20Regular} title={t("settings.api_key.title")} content={t("settings.api_key.content")}>
-              {/* 与源项目一致：密钥打码显示。密码框要放在表单里浏览器才认，表单本身不提交，也不自动填充 */}
               <form autoComplete="off" onSubmit={(event) => event.preventDefault()}>
                 <Input
                   className="settings-card__input"
@@ -696,11 +1735,7 @@ export default function SettingsPage() {
                 />
               </form>
             </SettingCard>
-            <SettingCard
-              icon={Globe20Regular}
-              title={t("settings.grsai_site.title")}
-              content={t("settings.grsai_site.content")}
-            >
+            <SettingCard icon={Globe20Regular} title={t("settings.grsai_site.title")} content={t("settings.grsai_site.content")}>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <Input
                   className="settings-card__select"
@@ -716,7 +1751,7 @@ export default function SettingsPage() {
                   disabled={fetchingSiteData}
                   onClick={() => runAsync(fetchGrsaiSiteData(draft.grsai_site_url))}
                 >
-                  {t("settings.grsai_site.fetch")}
+                  {fetchingSiteData ? t("settings.grsai_site.fetching") : t("settings.grsai_site.fetch")}
                 </Button>
               </div>
             </SettingCard>
@@ -724,111 +1759,47 @@ export default function SettingsPage() {
         </section>
 
         <section className="settings-group">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <h2 className="settings-group__title">{t("settings.comic_chat")}</h2>
-            <Button
-              appearance="secondary"
-              size="small"
-              icon={<Delete20Regular />}
-              onClick={clearCustomLlm}
-            >
-              {t("settings.comic_chat.clear")}
-            </Button>
-          </div>
+          <h2 className="settings-group__title">{t("settings.advanced_group")}</h2>
           <div className="settings-group__cards">
-            <SettingCard
-              icon={Globe20Regular}
-              title={t("settings.comic_chat.base_url.title")}
-              content={t("settings.comic_chat.base_url.content")}
-            >
-              <Input
-                className="settings-card__input"
-                aria-label={t("settings.comic_chat.base_url.title")}
-                placeholder="https://api.openai.com/v1"
-                value={draft.comic_custom_chat_base_url}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(_event, data) => update("comic_custom_chat_base_url", data.value)}
-              />
+            <SettingCard icon={Edit20Regular} title={t("settings.comic_chat")} content={comicSummary}>
+              <Button
+                appearance="secondary"
+                icon={<ChevronRight20Regular />}
+                iconPosition="after"
+                onClick={() => openSubSection("comic_chat")}
+              >
+                {t("settings.sub.open")}
+              </Button>
             </SettingCard>
-            <SettingCard
-              icon={Globe20Regular}
-              title={t("settings.comic_chat.endpoint.title")}
-              content={t("settings.comic_chat.endpoint.content")}
-            >
-              <Input
-                className="settings-card__input"
-                aria-label={t("settings.comic_chat.endpoint.title")}
-                placeholder="/chat/completions"
-                value={draft.comic_custom_chat_endpoint}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(_event, data) => update("comic_custom_chat_endpoint", data.value)}
-              />
+            <SettingCard icon={Image20Regular} title={t("settings.image_resize")} content={resizeSummary}>
+              <Button
+                appearance="secondary"
+                icon={<ChevronRight20Regular />}
+                iconPosition="after"
+                onClick={() => openSubSection("image_resize")}
+              >
+                {t("settings.sub.open")}
+              </Button>
             </SettingCard>
-            <SettingCard
-              icon={ShieldKeyhole20Regular}
-              title={t("settings.comic_chat.api_key.title")}
-              content={t("settings.comic_chat.api_key.content")}
-            >
-              <form autoComplete="off" onSubmit={(event) => event.preventDefault()}>
-                <Input
-                  className="settings-card__input"
-                  type="password"
-                  aria-label={t("settings.comic_chat.api_key.title")}
-                  value={draft.comic_custom_chat_api_key}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(_event, data) => update("comic_custom_chat_api_key", data.value)}
-                />
-              </form>
+            <SettingCard icon={Globe20Regular} title={t("settings.proxy")} content={proxySummary}>
+              <Button
+                appearance="secondary"
+                icon={<ChevronRight20Regular />}
+                iconPosition="after"
+                onClick={() => openSubSection("proxy")}
+              >
+                {t("settings.sub.open")}
+              </Button>
             </SettingCard>
-            <SettingCard
-              icon={Edit20Regular}
-              title={t("settings.comic_chat.model.title")}
-              content={t("settings.comic_chat.model.content")}
-            >
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                {customModels.length > 0 ? (
-                  <FluentSelect
-                    className="settings-card__select"
-                    ariaLabel={t("settings.comic_chat.model.title")}
-                    value={draft.comic_custom_chat_model}
-                    placeholder="--"
-                    options={customModels}
-                    onChange={(value) => {
-                      if (value) update("comic_custom_chat_model", value);
-                    }}
-                  />
-                ) : (
-                  <Input
-                    className="settings-card__select"
-                    aria-label={t("settings.comic_chat.model.title")}
-                    value={draft.comic_custom_chat_model}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(_event, data) => update("comic_custom_chat_model", data.value)}
-                  />
-                )}
-                <Button disabled={fetchingModels} onClick={() => runAsync(fetchCustomModels())}>
-                  {t("settings.comic_chat.fetch_models")}
-                </Button>
-              </div>
-            </SettingCard>
-            <SettingCard
-              icon={Edit20Regular}
-              title={t("settings.comic_chat.body.title")}
-              content={t("settings.comic_chat.body.content")}
-            >
-              <Input
-                className="settings-card__input"
-                aria-label={t("settings.comic_chat.body.title")}
-                placeholder='{"temperature": 0.8}'
-                value={draft.comic_custom_chat_body}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(_event, data) => update("comic_custom_chat_body", data.value)}
-              />
+            <SettingCard icon={ArrowDownload20Regular} title={t("settings.models")} content={modelsSummary}>
+              <Button
+                appearance="secondary"
+                icon={<ChevronRight20Regular />}
+                iconPosition="after"
+                onClick={() => openSubSection("local_models")}
+              >
+                {t("settings.sub.open")}
+              </Button>
             </SettingCard>
           </div>
         </section>
@@ -859,6 +1830,18 @@ export default function SettingsPage() {
           </Button>
         </div>
       </div>
+
+      {dirty ? (
+        <div className="settings-dirty-banner" role="status" aria-live="polite">
+          <div className="settings-dirty-banner__text">
+            <Info20Regular className="settings-dirty-banner__icon" />
+            <span>{t("settings.dirty_banner.message")}</span>
+          </div>
+          <Button appearance="primary" size="small" icon={<Save20Regular />} onClick={save}>
+            {t("settings.save")}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

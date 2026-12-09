@@ -22,9 +22,21 @@ import { readImage, readText, writeImage as writeClipboardImage } from "@tauri-a
 import Database from "@tauri-apps/plugin-sql";
 import { DOWNLOAD_TIMEOUT_SECS, type HttpOutcome, type HttpRequest } from "../core/api";
 import { CONFIG_FILE_NAME, type ConfigStorage } from "../core/config";
+import type { DepthExtractResult, Pose2DExtractResult, Pose3DExtractResult } from "../core/extractTypes";
 import type { SqlExecutor } from "../core/history";
 import { createPathTools } from "../core/paths";
-import type { ClipboardSnapshot, NativeTheme, Platform, PoseDirScanResult } from "./types";
+import { formatProxySummary, type ProxyConfig } from "../core/proxy";
+import type {
+  ClipboardSnapshot,
+  GpuAdapterInfo,
+  LocalModelDownloadProgress,
+  LocalModelInspectRequest,
+  LocalModelInspectResult,
+  NativeTheme,
+  Platform,
+  PoseDirScanResult,
+  ResizedImageResult,
+} from "./types";
 import { encodePng } from "./png";
 import { diag, diagOutcome } from "./diagnostics";
 
@@ -214,6 +226,15 @@ export const tauriPlatform: Platform = {
         `download -> ${destPath}`,
       ),
     probeRemoteSha256: (url) => invoke<string | null>("api_probe_remote_sha256", { url }).catch(() => null),
+    setProxy: async (config: ProxyConfig) => {
+      diag(`http.setProxy -> ${formatProxySummary(config)}`);
+      await invoke<void>("api_set_proxy", { config });
+    },
+    testProxy: async (config: ProxyConfig, targetUrl: string) =>
+      invoke<HttpOutcome>("api_test_proxy", { config, targetUrl }).catch((error: unknown): HttpOutcome => ({
+        outcome: "not_sent",
+        message: error instanceof Error ? error.message : String(error),
+      })),
   },
 
   configStorage: {
@@ -372,5 +393,83 @@ export const tauriPlatform: Platform = {
   pose: {
     loadBodyPack: () => invoke<ArrayBuffer>("load_pose_body_pack"),
     scanPosesDir: (root) => invoke<PoseDirScanResult>("scan_poses_dir", { root }),
+  },
+
+  imageProc: {
+    async resizeForUpload(path: string, maxEdge: number, saveToInput = false): Promise<ResizedImageResult> {
+      const raw = await invoke<{
+        path: string;
+        bytes: number[];
+        mime: string;
+        width: number;
+        height: number;
+        resized: boolean;
+      }>("resize_image_for_upload", { path, maxEdge, dataDir, saveToInput });
+      if (saveToInput && raw.resized && raw.path) {
+        await invoke<void>("allow_paths", { paths: [raw.path], recursive: false }).catch(() => {});
+      }
+      return {
+        path: raw.path,
+        bytes: new Uint8Array(raw.bytes),
+        mime: raw.mime,
+        width: raw.width,
+        height: raw.height,
+        resized: raw.resized,
+      };
+    },
+  },
+
+  localModels: {
+    inspectBatch: (items: readonly LocalModelInspectRequest[]) =>
+      invoke<LocalModelInspectResult[]>("model_inspect_batch", { items }),
+    downloadFile: ({ id, url, destPath, zipEntry }) =>
+      invoke<void>("model_download_file", {
+        id,
+        url,
+        destPath,
+        zipEntry: zipEntry ?? null,
+      }),
+    cancelDownload: (id: string) => invoke<boolean>("model_cancel_download", { id }),
+    onProgress: (listener) => {
+      let unlisten: (() => void) | undefined;
+      let disposed = false;
+      void listen<LocalModelDownloadProgress>("model:download-progress", (event) => {
+        if (event.payload) listener(event.payload);
+      }).then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      });
+      return () => {
+        disposed = true;
+        unlisten?.();
+      };
+    },
+  },
+
+  extract: {
+    listGpuAdapters: () => invoke<GpuAdapterInfo[]>("list_gpu_adapters").catch(() => []),
+    async extractDepth(params) {
+      const res = await invoke<DepthExtractResult>("extract_depth", {
+        ...params,
+        dataDir,
+      });
+      if (res.imagePath) {
+        await invoke<void>("allow_paths", { paths: [res.imagePath], recursive: false }).catch(() => {});
+      }
+      return res;
+    },
+    extractPose2D: (params) => invoke<Pose2DExtractResult>("extract_pose2d", { ...params, dataDir }),
+    extractPose3D: (params) => invoke<Pose3DExtractResult>("extract_pose3d", { ...params, dataDir }),
+    unloadSessions: () => invoke<void>("unload_inference_sessions"),
+    async saveDatedImage(kind: string, bytes: Uint8Array, ext: string): Promise<string> {
+      const savedPath = await invoke<string>("save_dated_extract_image", {
+        dataDir,
+        kind,
+        bytes: Array.from(bytes),
+        ext,
+      });
+      await invoke<void>("allow_paths", { paths: [savedPath], recursive: false }).catch(() => {});
+      return savedPath;
+    },
   },
 };

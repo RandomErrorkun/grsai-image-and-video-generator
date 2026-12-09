@@ -37,6 +37,18 @@ export const localFiles: LocalFiles = {
       return null;
     }
   },
+  readImage: async (path, maxEdge) => {
+    try {
+      if (typeof maxEdge === "number" && Number.isFinite(maxEdge) && maxEdge > 0) {
+        const saveToInput = cfg.get("image_resize_save_to_input", DEFAULT_CONFIG.image_resize_save_to_input) === true;
+        const res = await platform.imageProc.resizeForUpload(path, Math.trunc(maxEdge), saveToInput);
+        return { bytes: res.bytes, mime: res.mime };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
 };
 
 let historyPromise: Promise<HistoryStore> | null = null;

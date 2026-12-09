@@ -1,5 +1,5 @@
-/** 主窗口的页面（对应 ui/main_window.py 里的五个子界面 + 重写版新增的 3D 姿势、用量统计与官方公告页）。 */
-export type PageKey = "generator" | "video" | "comic" | "pose" | "history" | "usage" | "announcements" | "settings";
+/** 主窗口的页面（对应 ui/main_window.py 里的五个子界面 + 重写版新增的 3D 姿势、本地提取、用量统计与官方公告页）。 */
+export type PageKey = "generator" | "video" | "comic" | "pose" | "extract" | "history" | "usage" | "announcements" | "settings";
 
 /** 启动时显示的页面，也是返回键退到底时的那一页。 */
 export const DEFAULT_PAGE: PageKey = "generator";
@@ -10,6 +10,7 @@ export const ALL_PAGES: readonly PageKey[] = [
   "video",
   "comic",
   "pose",
+  "extract",
   "history",
   "usage",
   "announcements",
@@ -25,6 +26,7 @@ export const NAV_LABEL_KEY: Record<PageKey, string> = {
   video: "nav.video",
   comic: "nav.comic",
   pose: "nav.pose",
+  extract: "nav.extract",
   history: "nav.history",
   usage: "nav.usage",
   announcements: "nav.announcements",

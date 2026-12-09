@@ -306,6 +306,7 @@ export function buildModelsListRequest(baseUrl: string, apiKey: string): HttpReq
     headers,
     connectTimeoutSecs: 15,
     readTimeoutSecs: 30,
+    proxyScope: "custom_llm",
   };
 }
 
@@ -385,6 +386,7 @@ function buildCustomChatRequest(
     body: JSON.stringify(payload),
     connectTimeoutSecs: CHAT_TIMEOUT_SECS,
     readTimeoutSecs: CHAT_TIMEOUT_SECS,
+    proxyScope: "custom_llm",
   };
 }
 
@@ -397,6 +399,7 @@ export async function planComic(
     styleNotes: string;
     pageCount: number;
     referenceImages: readonly string[];
+    resizeMaxEdge?: number | null;
   },
 ): Promise<PlanResult> {
   try {
@@ -408,7 +411,7 @@ export async function planComic(
       deps.files,
       deps.language,
     );
-    const normalized = await normalizeChatMessages(messages, deps.files);
+    const normalized = await normalizeChatMessages(messages, deps.files, input.resizeMaxEdge);
     // 消息里的本地参考图要先转成 data URI，与 chat_completion 的做法一致
     const request =
       deps.customChat && deps.customChat.baseUrl.trim()

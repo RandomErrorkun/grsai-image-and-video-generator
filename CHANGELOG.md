@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to **Grsai Image and Video Generator** are documented in this file.
+
+## [0.3.0] - 2026-12-09
+
+### Added
+- **Lanczos3 Image Downscaling (Upload & Extract)**:
+  - Added Rust SIMD Lanczos3 proportional downscaling (`fast_image_resize` + `image`) with automatic EXIF orientation correction, alpha-premultiplied PNG transparency preservation, and automatic bypass for animated GIF and SVG files.
+  - Separated max-edge settings in **Settings → Image Resizing**: uploaded reference images default to **4096 px** (enabled by default) and local extraction inputs default to **2048 px** (enabled by default).
+  - Added per-page toggle checkboxes next to the reference image areas on Image, Video (both reference and first/last frame modes), Comic, and Extract pages. Originals are never overwritten, resized copies stay in memory by default (optional toggle in Settings to archive under `input/YYYY-MM-DD/`), and nothing is written to `grsai_history.db`.
+- **3-Tier Scoped Network Proxy**:
+  - Added **Settings → Network Proxy** supporting `HTTP`, `HTTPS`, `SOCKS5`, and `SOCKS5H` protocols with host, port, optional username/password authentication, and a one-click connectivity test button.
+  - Added 3-tier routing control: master **Enable Proxy** toggle → **Proxy All Traffic** switch → independent per-service switches for **Grsai API & Result Downloads**, **Grsai Website Sync**, **Custom LLM Endpoints**, and **Model & Runtime Downloads** with immediate Rust connection-pool refresh.
+- **Extraction Settings, GPU Selector & Local Model Manager**:
+  - Added **Settings → Extraction & Models** with Windows DXGI hardware GPU enumeration and compute GPU selection (`Auto: Best Discrete GPU` by dedicated VRAM, or manual adapter selection), execution provider selector (`Auto: DirectML GPU + CPU fallback` / `CPU Only`), configurable Hugging Face mirror origin (defaults to official `https://huggingface.co`), per-task active model selectors, per-model capability descriptions, direct download URL display with one-click copy, resumable downloads with progress bars and cancel support, automatic `.nupkg` extraction for `onnxruntime.dll`, and one-click `models/` folder access.
+  - Implemented silent background SHA-256 verification against official Hugging Face LFS headers (`x-linked-etag` via non-redirected first-hop HEAD inspection), defaulting to usable when offline or unable to verify, with a disabled `Verifying...` state right after download completion and single-model targeted verification to prevent re-click races.
+- **Extract Tab & Rust ONNX Runtime DirectML Inference Engine**:
+  - Added dynamic `ort` (`load-dynamic` + `directml`) inference backend keeping single-`.exe` portability intact when local models are not installed.
+  - Implemented local extraction in sequence: **Depth Anything V2 Small/Base/Large (FP16)**, **2D Pose (DWPose WholeBody 133pt & YOLO11s-Pose 17pt)**, and **3D Pose (RTMW3D-X 133pt)** sharing `models/detectors/yolox_s|l.onnx`.
+  - Added dedicated **Extract** tab with contextual options (instant in-memory depth inversion; live Canvas OpenPose preview with body/hands/face toggles, source overlay, person ID badges, confidence threshold, and multi-person selection), in-memory lightbox preview, copy/save-to-output actions without cluttering `input/` (plus optional auto-save to `input/` toggle), and VRAM release button.
+- **Cross-Page Workflow Integration**:
+  - Send extracted depth maps or rendered 2D OpenPose skeletons directly to **Image**, **Video**, or **Comic** reference image areas.
+  - Apply extracted **3D** or **2D** poses directly to **3D Pose Studio** mannequins (defaulting to the first mannequin `A`, or sequentially applying multiple detected people to `A, B, C...`), plus quick **Photo → 3D** and **Photo → 2D** buttons right on the Pose Studio toolbar.
+- **Settings Page UX Overhaul**:
+  - Grouped **Custom Comic Chat Endpoint**, **Image Resizing**, **Network Proxy**, and **Extraction & Models** into dedicated secondary sub-views with live summary cards, per-section **Confirm / Cancel** staging controls, and scroll position restoration when returning to the main Settings page.
+  - Added a persistent floating **Unsaved Changes** banner at the bottom of the Settings page once any field is modified; switching away to another top-level tab without saving automatically discards unsaved edits.
+
+### Documentation
+- Updated `README.md` with feature summaries, 3-tier proxy & GPU selector notes, the complete `models/` directory layout, and an official manual download URL table for all model files and `onnxruntime.dll`.

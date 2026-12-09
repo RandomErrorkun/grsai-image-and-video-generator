@@ -50,6 +50,12 @@ import { FluentSelect } from "../components/FluentSelect";
 import { notice } from "../components/Notice";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
+  RUNTIME_MODEL_ID,
+  localModelSpec,
+  normalizeExecutionProvider,
+  normalizeModelSelection,
+} from "../core/localModels";
+import {
   clampExportDimension,
   computeFontSizeForAreaRatio,
   POSE_ASPECT_PRESETS,
@@ -94,7 +100,13 @@ import { COMMON_POSES, PoseEngine } from "../pose/poseEngine";
 import { dataUrlToPngBytes, type PoseExportModeKey } from "../pose/poseRenderer";
 import { COMMON_POSE_THUMBNAILS } from "../pose/poseThumbnails";
 import { cfg } from "../state/config";
-import { sendPoseToPage, type PoseTransferTarget } from "../state/poseTransfer";
+import { missingAssetsFor, modelFilePathById, refreshLocalModels } from "../state/localModels";
+import {
+  sendPoseToPage,
+  subscribeExtractToPose,
+  type ExtractToPosePayload,
+  type PoseTransferTarget,
+} from "../state/poseTransfer";
 import { openFullscreenPreview, openInlinePreview } from "../state/preview";
 import "./PosePage.css";
 
@@ -323,6 +335,8 @@ export default function PosePage({ active }: PosePageProps) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [extractingQuick, setExtractingQuick] = useState<"pose2d" | "pose3d" | null>(null);
+  const pendingExtractRef = useRef<ExtractToPosePayload | null>(null);
   const [, setTick] = useState(0);
   const [selectedBone, setSelectedBone] = useState<string | null>(null);
 
@@ -508,6 +522,15 @@ export default function PosePage({ active }: PosePageProps) {
         if (disposed) return;
         setLoading(false);
         setLoadError(null);
+        // 若用户在 PosePage 尚未初始化前就从提取页点了「应用到 3D 姿势」，在这里立即消费
+        if (pendingExtractRef.current) {
+          const queued = pendingExtractRef.current;
+          pendingExtractRef.current = null;
+          const applied = engine.applyExtractedPoses(queued, poseCfgRef.current.labelDefaults);
+          if (applied > 0) {
+            notice("success", t("common.success"), t("pose.extract_applied", { count: applied }));
+          }
+        }
         await refreshPosesLibrary();
       } catch (error) {
         if (!disposed) {
@@ -525,6 +548,125 @@ export default function PosePage({ active }: PosePageProps) {
       engineRef.current = null;
     };
   }, []);
+
+  // 订阅来自「提取」Tab 的 3D / 2D 姿势跨页导入
+  useEffect(
+    () =>
+      subscribeExtractToPose((payload) => {
+        const engine = engineRef.current;
+        if (!engine || !engine.ready) {
+          pendingExtractRef.current = payload;
+          return;
+        }
+        const applied = engine.applyExtractedPoses(payload, poseCfgRef.current.labelDefaults);
+        if (applied > 0) {
+          notice("success", t("common.success"), t("pose.extract_applied", { count: applied }));
+        } else {
+          notice("warning", t("common.warning"), t("pose.extract_no_person"));
+        }
+      }),
+    [t],
+  );
+
+  // Pose Tab 原地快捷从照片提取 3D / 2D 姿势并直接套用到当前选中人偶
+  const handleQuickExtractFromImage = async (kind: "pose3d" | "pose2d") => {
+    const engine = engineRef.current;
+    if (!engine || !engine.ready || extractingQuick) return;
+    const picked = await platform.dialog.pickFiles({
+      title: t("drop.dialog.open_files"),
+      multiple: false,
+      filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "bmp"] }],
+    });
+    const imagePath = picked[0];
+    if (!imagePath) return;
+
+    const detectorId = normalizeModelSelection(
+      cfg.get("extract_detector_model", DEFAULT_CONFIG.extract_detector_model),
+      "detector",
+      DEFAULT_CONFIG.extract_detector_model,
+    );
+    const modelId =
+      kind === "pose3d"
+        ? normalizeModelSelection(
+            cfg.get("extract_pose3d_model", DEFAULT_CONFIG.extract_pose3d_model),
+            "pose3d",
+            DEFAULT_CONFIG.extract_pose3d_model,
+          )
+        : normalizeModelSelection(
+            cfg.get("extract_pose2d_model", DEFAULT_CONFIG.extract_pose2d_model),
+            "pose2d",
+            DEFAULT_CONFIG.extract_pose2d_model,
+          );
+
+    await refreshLocalModels({ verifyOnline: false });
+    const missing = missingAssetsFor(modelId, detectorId);
+    if (missing.length > 0) {
+      const names = missing.map((id) => localModelSpec(id)?.name ?? id).join(", ");
+      notice("warning", t("extract.model_missing_title"), t("extract.model_missing_msg", { models: names }));
+      return;
+    }
+
+    const runtimeDll = modelFilePathById(RUNTIME_MODEL_ID);
+    const modelPath = modelFilePathById(modelId);
+    const spec = localModelSpec(modelId);
+    const detectorPath = spec?.requiresDetector ? modelFilePathById(detectorId) : null;
+    if (!runtimeDll || !modelPath) return;
+
+    const resizeEnabled = cfg.get("image_resize_on_extract", DEFAULT_CONFIG.image_resize_on_extract) === true;
+    const maxEdgeRaw = Number(cfg.get("image_resize_extract_max_edge", DEFAULT_CONFIG.image_resize_extract_max_edge));
+    const maxEdge = resizeEnabled && Number.isFinite(maxEdgeRaw) && maxEdgeRaw > 0 ? Math.trunc(maxEdgeRaw) : 0;
+    const epMode = normalizeExecutionProvider(
+      cfg.get("extract_execution_provider", DEFAULT_CONFIG.extract_execution_provider),
+    );
+    const gpuDeviceRaw = Number(cfg.get("extract_gpu_device_id", DEFAULT_CONFIG.extract_gpu_device_id));
+    const gpuDeviceId = Number.isFinite(gpuDeviceRaw) ? Math.trunc(gpuDeviceRaw) : DEFAULT_CONFIG.extract_gpu_device_id;
+    const saveResizedToInput =
+      cfg.get("image_resize_save_to_input", DEFAULT_CONFIG.image_resize_save_to_input) === true;
+
+    setExtractingQuick(kind);
+    try {
+      if (kind === "pose3d") {
+        if (!detectorPath) return;
+        const res = await platform.extract.extractPose3D({
+          runtimeDll,
+          modelPath,
+          detectorPath,
+          imagePath,
+          maxEdge,
+          epMode,
+          gpuDeviceId,
+          saveResizedToInput,
+        });
+        if (res.people.length === 0) {
+          notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          return;
+        }
+        engine.applyDetected3DPoseToActive(res.people[0], platform.paths.basename(imagePath));
+        notice("success", t("common.success"), t("pose.extract_applied", { count: 1 }));
+      } else {
+        const res = await platform.extract.extractPose2D({
+          runtimeDll,
+          modelId,
+          modelPath,
+          detectorPath,
+          imagePath,
+          maxEdge,
+          epMode,
+          gpuDeviceId,
+          saveResizedToInput,
+        });
+        if (res.people.length === 0 || !engine.applyDetected2DPoseToActive(res.people[0], platform.paths.basename(imagePath))) {
+          notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          return;
+        }
+        notice("success", t("common.success"), t("pose.extract_applied", { count: 1 }));
+      }
+    } catch (error) {
+      notice("warning", t("extract.failed_title"), error instanceof Error ? error.message : String(error));
+    } finally {
+      setExtractingQuick(null);
+    }
+  };
 
   // 切回姿势 Tab 时刷新视口尺寸与预览
   useEffect(() => {
@@ -1107,6 +1249,28 @@ export default function PosePage({ active }: PosePageProps) {
           >
             {t("pose.fit_frame")}
           </Button>
+          <Tooltip content={t("pose.quick_extract_3d_tip")} relationship="label">
+            <Button
+              size="small"
+              appearance="subtle"
+              disabled={loading || extractingQuick !== null}
+              icon={extractingQuick === "pose3d" ? <Spinner size="tiny" /> : <ImageAdd20Regular />}
+              onClick={() => runAsync(handleQuickExtractFromImage("pose3d"))}
+            >
+              {t("pose.quick_extract_3d")}
+            </Button>
+          </Tooltip>
+          <Tooltip content={t("pose.quick_extract_2d_tip")} relationship="label">
+            <Button
+              size="small"
+              appearance="subtle"
+              disabled={loading || extractingQuick !== null}
+              icon={extractingQuick === "pose2d" ? <Spinner size="tiny" /> : <ImageAdd20Regular />}
+              onClick={() => runAsync(handleQuickExtractFromImage("pose2d"))}
+            >
+              {t("pose.quick_extract_2d")}
+            </Button>
+          </Tooltip>
         </div>
 
         <div className="pose-toolbar__group">

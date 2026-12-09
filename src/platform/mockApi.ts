@@ -305,5 +305,13 @@ export function createMockHttp(deps: MockHttpDeps): HttpApi {
     return responded(200, "");
   }
 
-  return { request, download };
+  async function setProxy(): Promise<void> {
+    // 浏览器 mock 不发真实外部网络请求
+  }
+
+  async function testProxy(): Promise<HttpOutcome> {
+    return responded(200, "mock proxy ok");
+  }
+
+  return { request, download, setProxy, testProxy };
 }

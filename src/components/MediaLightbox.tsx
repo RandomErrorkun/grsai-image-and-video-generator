@@ -129,8 +129,9 @@ export function MediaLightboxHost() {
 
   if (!target) return null;
 
+  const isDataUrl = target.path.startsWith("data:");
   const toggleFullscreen = () => {
-    if (platform.isTauri && platform.previewWindow) {
+    if (!isDataUrl && platform.isTauri && platform.previewWindow) {
       openFullscreenPreview(target.path);
     } else if (typeof document !== "undefined") {
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -167,7 +168,8 @@ export function MediaLightbox({
 }) {
   const t = useTr();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
-  const [ready, setReady] = useState(false);
+  const isDataUrl = target.path.startsWith("data:");
+  const [ready, setReady] = useState(isDataUrl);
 
   // F11 在窗口内灯箱与独立全屏子窗口之间无缝切换
   useEffect(() => {
@@ -183,8 +185,12 @@ export function MediaLightbox({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onToggleFullscreen]);
 
-  // 允许访问本地路径后再渲染
+  // 允许访问本地路径后再渲染（内存 data URL 直接就绪）
   useEffect(() => {
+    if (isDataUrl) {
+      setReady(true);
+      return;
+    }
     let cancelled = false;
     runAsync(
       platform.media.allow([target.path]).then(
@@ -199,7 +205,7 @@ export function MediaLightbox({
     return () => {
       cancelled = true;
     };
-  }, [target.path]);
+  }, [isDataUrl, target.path]);
 
   // 点击别处关闭右键菜单
   useEffect(() => {
@@ -227,7 +233,7 @@ export function MediaLightbox({
     runAsync(platform.opener.openPath(target.path));
   }, [target.path]);
 
-  const filename = platform.paths.basename(target.path);
+  const filename = target.label ?? (isDataUrl ? "Preview" : platform.paths.basename(target.path));
 
   return (
     <div
@@ -240,7 +246,7 @@ export function MediaLightbox({
       }}
     >
       <div className="lightbox__header">
-        <span className="lightbox__filename" title={target.path}>
+        <span className="lightbox__filename" title={isDataUrl ? filename : target.path}>
           {filename}
         </span>
         <Tooltip content={t("preview.close")} relationship="label">
@@ -354,6 +360,10 @@ function ImageLightboxBody({
 
     runAsync(
       (async () => {
+        if (path.startsWith("data:")) {
+          setBlobSrc(path);
+          return;
+        }
         const bytes = await platform.fs.read(path).catch(() => null);
         if (cancelled) return;
         if (!bytes) {
@@ -746,24 +756,28 @@ function ImageLightboxBody({
             onClick={() => runAsync(copyCurrent())}
           />
         </Tooltip>
-        <Tooltip content={t("preview.open_folder")} relationship="label">
-          <Button
-            appearance="transparent"
-            className="lightbox__icon-btn"
-            icon={<FolderOpen20Regular />}
-            aria-label={t("preview.open_folder")}
-            onClick={onOpenFolder}
-          />
-        </Tooltip>
-        <Tooltip content={t("preview.open_system")} relationship="label">
-          <Button
-            appearance="transparent"
-            className="lightbox__icon-btn"
-            icon={<Open20Regular />}
-            aria-label={t("preview.open_system")}
-            onClick={onOpenSystem}
-          />
-        </Tooltip>
+        {!path.startsWith("data:") ? (
+          <>
+            <Tooltip content={t("preview.open_folder")} relationship="label">
+              <Button
+                appearance="transparent"
+                className="lightbox__icon-btn"
+                icon={<FolderOpen20Regular />}
+                aria-label={t("preview.open_folder")}
+                onClick={onOpenFolder}
+              />
+            </Tooltip>
+            <Tooltip content={t("preview.open_system")} relationship="label">
+              <Button
+                appearance="transparent"
+                className="lightbox__icon-btn"
+                icon={<Open20Regular />}
+                aria-label={t("preview.open_system")}
+                onClick={onOpenSystem}
+              />
+            </Tooltip>
+          </>
+        ) : null}
       </div>
 
       {menu ? (
@@ -800,12 +814,16 @@ function ImageLightboxBody({
           >
             {t("preview.reset_view")}
           </button>
-          <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenFolder}>
-            {t("preview.open_folder")}
-          </button>
-          <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenSystem}>
-            {t("preview.open_system")}
-          </button>
+          {!path.startsWith("data:") ? (
+            <>
+              <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenFolder}>
+                {t("preview.open_folder")}
+              </button>
+              <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenSystem}>
+                {t("preview.open_system")}
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </>
@@ -1035,24 +1053,28 @@ function VideoLightboxBody({
             onClick={() => runAsync(copyCurrentFrame())}
           />
         </Tooltip>
-        <Tooltip content={t("preview.open_folder")} relationship="label">
-          <Button
-            appearance="transparent"
-            className="lightbox__icon-btn"
-            icon={<FolderOpen20Regular />}
-            aria-label={t("preview.open_folder")}
-            onClick={onOpenFolder}
-          />
-        </Tooltip>
-        <Tooltip content={t("preview.open_system")} relationship="label">
-          <Button
-            appearance="transparent"
-            className="lightbox__icon-btn"
-            icon={<Open20Regular />}
-            aria-label={t("preview.open_system")}
-            onClick={onOpenSystem}
-          />
-        </Tooltip>
+        {!path.startsWith("data:") ? (
+          <>
+            <Tooltip content={t("preview.open_folder")} relationship="label">
+              <Button
+                appearance="transparent"
+                className="lightbox__icon-btn"
+                icon={<FolderOpen20Regular />}
+                aria-label={t("preview.open_folder")}
+                onClick={onOpenFolder}
+              />
+            </Tooltip>
+            <Tooltip content={t("preview.open_system")} relationship="label">
+              <Button
+                appearance="transparent"
+                className="lightbox__icon-btn"
+                icon={<Open20Regular />}
+                aria-label={t("preview.open_system")}
+                onClick={onOpenSystem}
+              />
+            </Tooltip>
+          </>
+        ) : null}
       </div>
 
       {menu ? (
@@ -1083,12 +1105,16 @@ function VideoLightboxBody({
               {isFullscreen ? t("preview.exit_fullscreen") : t("preview.fullscreen")}
             </button>
           ) : null}
-          <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenFolder}>
-            {t("preview.open_folder")}
-          </button>
-          <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenSystem}>
-            {t("preview.open_system")}
-          </button>
+          {!path.startsWith("data:") ? (
+            <>
+              <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenFolder}>
+                {t("preview.open_folder")}
+              </button>
+              <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenSystem}>
+                {t("preview.open_system")}
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </>

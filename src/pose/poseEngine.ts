@@ -17,6 +17,13 @@ import {
 } from "../core/posePalettes";
 import type { ProjectedPoseCharacter } from "../core/posePrompt";
 import {
+  body18ToLiftPoints,
+  scaleWorldPoseToMannequin,
+  type DetectedPerson2D,
+  type DetectedPerson3D,
+} from "../core/extractTypes";
+import type { ExtractToPosePayload } from "../state/poseTransfer";
+import {
   DEFAULT_POSE_CAMERA,
   DEFAULT_POSE_MESH,
   DEFAULT_POSE_PROPORTIONS,
@@ -738,6 +745,76 @@ export class PoseEngine {
     this.callbacks.onStateChange();
     this.callbacks.onPreviewInvalidated();
     return Boolean(extra.facingAway);
+  }
+
+  /** 将 RTMW3D 提取出的 3D 世界坐标姿势直接应用到当前激活的 3D 人偶。 */
+  applyDetected3DPoseToActive(person: DetectedPerson3D, label = "3D Extract"): void {
+    if (!this.ready) return;
+    this.importKeypointsToActive((rest) => ({
+      kps: scaleWorldPoseToMannequin(person.world15, rest),
+    }));
+    const active = this.activeCharacter();
+    active.openpose =
+      Object.keys(person.points2d).length >= 10
+        ? { name: label, points: person.points2d, flips: {}, depthMode: "estimate" }
+        : null;
+    if (this.autoFit) this.fitAllCharacters(false);
+    this.callbacks.onStateChange();
+    this.callbacks.onPreviewInvalidated();
+  }
+
+  /** 将 2D 模型（DWPose / YOLO11-Pose）提取出的 18 点身体骨架经 liftOpenPose 应用到当前激活人偶。 */
+  applyDetected2DPoseToActive(person: DetectedPerson2D, label = "2D Extract"): boolean {
+    if (!this.ready) return false;
+    const pts = body18ToLiftPoints(person.body);
+    if (!pts) return false;
+    this.activeCharacter().openpose = {
+      name: label,
+      points: pts,
+      flips: {},
+      depthMode: "estimate",
+    };
+    this.reapplyActiveOpenPose();
+    return true;
+  }
+
+  /**
+   * 消费来自「提取」Tab 的跨页姿势导入：
+   * - `applyMode === "first"`：默认切换到序号最前的角色（索引 0，即角色 A）并应用第 1 个人物；
+   * - `applyMode === "all"`：按人数依次应用到角色 0..N-1（角色不足时自动新建，上限 MAX_POSE_CHARACTERS）。
+   * 返回实际成功应用的姿势个数。
+   */
+  applyExtractedPoses(payload: ExtractToPosePayload, labelDefaults: PoseLabelStyle): number {
+    if (!this.ready || payload.people.length === 0) return 0;
+    const count =
+      payload.applyMode === "all"
+        ? Math.min(payload.people.length, MAX_POSE_CHARACTERS)
+        : 1;
+    let applied = 0;
+
+    for (let i = 0; i < count; i += 1) {
+      while (this.characters.length <= i) {
+        if (!this.addCharacter(labelDefaults, false)) break;
+      }
+      if (i >= this.characters.length) break;
+      this.switchCharacter(i);
+      if (payload.kind === "pose3d") {
+        this.applyDetected3DPoseToActive(payload.people[i], payload.label);
+        applied += 1;
+      } else {
+        if (this.applyDetected2DPoseToActive(payload.people[i], payload.label)) {
+          applied += 1;
+        }
+      }
+    }
+
+    if (count > 1 && this.characters.length > 0) {
+      this.switchCharacter(0);
+    }
+    if (this.autoFit) this.fitAllCharacters(false);
+    this.callbacks.onStateChange();
+    this.callbacks.onPreviewInvalidated();
+    return applied;
   }
 
   private importKeypointsToActive<T extends { kps: Record<string, number[]> }>(

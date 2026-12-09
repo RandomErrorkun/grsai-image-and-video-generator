@@ -83,6 +83,7 @@ export function buildModelsPageRequest(siteUrl?: unknown): HttpRequest {
     },
     connectTimeoutSecs: 15,
     readTimeoutSecs: 20,
+    proxyScope: "grsai_site",
   };
 }
 
@@ -116,6 +117,7 @@ export function buildAnnouncementsPageRequest(siteUrl?: unknown, language: "en" 
     },
     connectTimeoutSecs: 15,
     readTimeoutSecs: 25,
+    proxyScope: "grsai_site",
   };
 }
 

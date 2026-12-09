@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGeneratePayload, type GenerateParams } from "./api";
+import { buildGeneratePayload, convertPathsToDataUris, type GenerateParams } from "./api";
 import { videoMaxVideos, videoModelSpec } from "./modelCatalog";
 
 const base: GenerateParams = {
@@ -62,5 +62,25 @@ describe("reference videos in the request body", () => {
     expect(videoModelSpec("wan-3.0").maxVideoSeconds).toBe(15);
     expect(videoModelSpec("wan-3.0").videoFields).toBeUndefined();
     expect(videoModelSpec("agnes-video-2.5").videoFields).toEqual(["startSeconds", "requireAudio"]);
+  });
+});
+
+describe("optional upload image resizing", () => {
+  it("uses readImage when resizeMaxEdge is set and falls back to raw read when null", async () => {
+    const calls: Array<{ path: string; maxEdge: number | null | undefined }> = [];
+    const files = {
+      isFile: async (path: string) => path.endsWith(".png"),
+      read: async () => new Uint8Array([1, 2, 3]),
+      readImage: async (path: string, maxEdge?: number | null) => {
+        calls.push({ path, maxEdge });
+        return { bytes: new Uint8Array([9, 8]), mime: "image/jpeg" };
+      },
+    };
+    const resized = await convertPathsToDataUris(["C:\\big.png"], "image", files, 4096);
+    expect(resized).toEqual(["data:image/jpeg;base64,CQg="]);
+    expect(calls).toEqual([{ path: "C:\\big.png", maxEdge: 4096 }]);
+
+    const untouched = await convertPathsToDataUris(["C:\\big.png"], "image", files, null);
+    expect(untouched).toEqual(["data:image/png;base64,AQID"]);
   });
 });

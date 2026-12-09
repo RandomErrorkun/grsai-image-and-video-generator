@@ -109,6 +109,12 @@ body {
   background: transparent;
 }
 
+/* 全应用 Fluent 按钮默认单行不折行，避免中英文按钮文案在紧凑工具栏中被折成两行 */
+#root .fui-Button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .app {
   position: relative;
   display: flex;

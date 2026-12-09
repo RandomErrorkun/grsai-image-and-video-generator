@@ -168,6 +168,18 @@ export default function VideoPage() {
   );
   // 素材模式的偏好记在配置里；对不支持首尾帧的模型只是临时回退，偏好本身不动
   const framesPreferred = useConfigValue("video_frames_mode", DEFAULT_CONFIG.video_frames_mode) === true;
+  const uploadResizeDefault =
+    useConfigValue("image_resize_on_upload", DEFAULT_CONFIG.image_resize_on_upload) === true;
+  const uploadMaxEdgeRaw = Number(
+    useConfigValue("image_resize_upload_max_edge", DEFAULT_CONFIG.image_resize_upload_max_edge),
+  );
+  const uploadMaxEdge = Number.isFinite(uploadMaxEdgeRaw) && uploadMaxEdgeRaw > 0
+    ? Math.trunc(uploadMaxEdgeRaw)
+    : DEFAULT_CONFIG.image_resize_upload_max_edge;
+  const [resizeUpload, setResizeUpload] = useState(uploadResizeDefault);
+  useEffect(() => {
+    setResizeUpload(uploadResizeDefault);
+  }, [uploadResizeDefault]);
   const promptRef = useRef<PromptWidgetHandle>(null);
   const dropRef = useRef<ImageDropAreaHandle>(null);
   // 首帧槽位排在尾帧前面挂载：Ctrl+V 落进还有空位的那个素材区，顺序就是源项目的 _paste_target
@@ -310,10 +322,11 @@ export default function VideoPage() {
         }
       }
     }
+    const resizeMaxEdge = resizeUpload ? uploadMaxEdge : null;
     for (let index = 0; index < parallel; index += 1) {
       videoTasks.create({
         prompt,
-        spec: { prompt, ...params, refImageUrls, refAudios, refVideos, videoOptions, firstFrame, lastFrame },
+        spec: { prompt, ...params, refImageUrls, refAudios, refVideos, videoOptions, firstFrame, lastFrame, resizeMaxEdge },
         mediaType: "video",
         autoRetry,
       });
@@ -476,6 +489,14 @@ export default function VideoPage() {
                 <div className="video__section-header">
                   <span className="video__section-title">{t("video.reference_images")}</span>
                   <div className="video__tools">
+                    <Tooltip content={t("drop.resize_upload_tooltip", { max: uploadMaxEdge })} relationship="label">
+                      <Checkbox
+                        size="medium"
+                        label={t("drop.resize_upload", { max: uploadMaxEdge })}
+                        checked={resizeUpload}
+                        onChange={(_event, data) => setResizeUpload(data.checked === true)}
+                      />
+                    </Tooltip>
                     <ToolButton
                       icon={<ClipboardPaste20Regular />}
                       label={pasteLabel}
@@ -501,6 +522,16 @@ export default function VideoPage() {
               </div>
 
               <div className="video__frames">
+                <div className="video__section-header">
+                  <Tooltip content={t("drop.resize_upload_tooltip", { max: uploadMaxEdge })} relationship="label">
+                    <Checkbox
+                      size="medium"
+                      label={t("drop.resize_upload", { max: uploadMaxEdge })}
+                      checked={resizeUpload}
+                      onChange={(_event, data) => setResizeUpload(data.checked === true)}
+                    />
+                  </Tooltip>
+                </div>
                 <FrameSlot
                   title={t("video.first_frame")}
                   placeholderKey="video.first_frame_placeholder"

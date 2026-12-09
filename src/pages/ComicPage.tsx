@@ -29,6 +29,7 @@ import { normalizeLanguage } from "../i18n";
 import { platform } from "../platform";
 import { runAsync } from "../platform/async";
 import { cfg } from "../state/config";
+import { subscribePoseTransfer } from "../state/poseTransfer";
 import { apiSettings, comicProjects, localFiles } from "../state/services";
 import { comicTasks } from "../state/taskLists";
 import {
@@ -143,6 +144,18 @@ export default function ComicPage() {
   const [autoRetry, setAutoRetry] = useState(
     () => cfg.get("auto_retry_on_failure", DEFAULT_CONFIG.auto_retry_on_failure) === true,
   );
+  const uploadResizeDefault =
+    useConfigValue("image_resize_on_upload", DEFAULT_CONFIG.image_resize_on_upload) === true;
+  const uploadMaxEdgeRaw = Number(
+    useConfigValue("image_resize_upload_max_edge", DEFAULT_CONFIG.image_resize_upload_max_edge),
+  );
+  const uploadMaxEdge = Number.isFinite(uploadMaxEdgeRaw) && uploadMaxEdgeRaw > 0
+    ? Math.trunc(uploadMaxEdgeRaw)
+    : DEFAULT_CONFIG.image_resize_upload_max_edge;
+  const [resizeUpload, setResizeUpload] = useState(uploadResizeDefault);
+  useEffect(() => {
+    setResizeUpload(uploadResizeDefault);
+  }, [uploadResizeDefault]);
 
   const [storyRequirement, setStoryRequirement] = useState("");
   const [styleNotes, setStyleNotes] = useState("");
@@ -176,6 +189,22 @@ export default function ComicPage() {
   useEffect(() => {
     void refreshProjectList();
   }, [refreshProjectList]);
+
+  // 接收来自提取页（或姿势页）发送到漫画页的参考图
+  useEffect(
+    () =>
+      subscribePoseTransfer((payload) => {
+        if (payload.target !== "comic" || payload.imagePaths.length === 0) return;
+        runAsync(
+          (async () => {
+            for (const path of payload.imagePaths) {
+              await dropRef.current?.addImage(path);
+            }
+          })(),
+        );
+      }),
+    [],
+  );
 
   const onImageModelChange = (nextRaw: string) => {
     const next = normalizeComicImageModel(nextRaw);
@@ -324,6 +353,7 @@ export default function ComicPage() {
           styleNotes: styleNotes.trim(),
           pageCount,
           referenceImages: dropRef.current?.getPaths() ?? [],
+          resizeMaxEdge: resizeUpload ? uploadMaxEdge : null,
         },
       );
       if (!result.ok) {
@@ -365,7 +395,7 @@ export default function ComicPage() {
     });
     comicTasks.create({
       prompt,
-      spec: { prompt, ...specParams },
+      spec: { prompt, ...specParams, resizeMaxEdge: resizeUpload ? uploadMaxEdge : null },
       mediaType: "image",
       autoRetry,
       hooks: {
@@ -567,6 +597,14 @@ export default function ComicPage() {
           <div className="comic__row comic__row--between">
             <span className="comic__card-title">{t("comic.reference_images")}</span>
             <div className="comic__tools">
+              <Tooltip content={t("drop.resize_upload_tooltip", { max: uploadMaxEdge })} relationship="label">
+                <Checkbox
+                  size="medium"
+                  label={t("drop.resize_upload", { max: uploadMaxEdge })}
+                  checked={resizeUpload}
+                  onChange={(_e, data) => setResizeUpload(data.checked === true)}
+                />
+              </Tooltip>
               <Tooltip content={t("drop.tooltip.paste")} relationship="label">
                 <Button
                   appearance="transparent"
