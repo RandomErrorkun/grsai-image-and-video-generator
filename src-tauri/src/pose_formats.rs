@@ -160,6 +160,87 @@ pub fn sapiens2_to_source(pt: &Keypoint2D, rect: [f32; 4], input_w: usize, input
     }
 }
 
+/// 原图坐标换算成模型输入像素坐标（`sapiens2_to_source` 的逆变换），用于在整图预测的输出上取点。
+pub fn source_to_sapiens2_input(pt: &Keypoint2D, rect: [f32; 4], input_w: usize, input_h: usize) -> (f32, f32) {
+    (
+        (pt.x + 0.5 - rect[0]) * input_w as f32 / rect[2] - 0.5,
+        (pt.y + 0.5 - rect[1]) * input_h as f32 / rect[3] - 0.5,
+    )
+}
+
+/// 在 pointmap `[1, 3, H, W]` 上取模型输入像素坐标 `(u, v)` 处的米制坐标：
+/// `(x, y, z)` 各通道取 5x5 邻域的中值（压掉边缘飞点）后除以 `scale`；像素落在图外时返回 `None`。
+pub fn pointmap_sample(
+    shape: &[usize],
+    data: &[f32],
+    scale: f32,
+    u: f32,
+    v: f32,
+    input_w: usize,
+    input_h: usize,
+) -> Option<[f32; 3]> {
+    if shape.len() != 4 || shape[1] != 3 || input_w == 0 || input_h == 0 || !u.is_finite() || !v.is_finite() {
+        return None;
+    }
+    let (h, w) = (shape[2], shape[3]);
+    if h == 0 || w == 0 || data.len() < 3 * h * w {
+        return None;
+    }
+    // 输入像素坐标以像素中心为整数点：先挪到格边界再取整即所在格
+    let cx = (u * w as f32 / input_w as f32 + 0.5).floor();
+    let cy = (v * h as f32 / input_h as f32 + 0.5).floor();
+    if cx < 0.0 || cy < 0.0 || cx >= w as f32 || cy >= h as f32 {
+        return None;
+    }
+    let (cx, cy) = (cx as usize, cy as usize);
+    let inv_scale = if scale.is_finite() && scale.abs() > 1e-8 { 1.0 / scale } else { 1.0 };
+    let mut out = [0.0f32; 3];
+    let mut values: Vec<f32> = Vec::with_capacity(25);
+    for (c, slot) in out.iter_mut().enumerate() {
+        values.clear();
+        for y in cy.saturating_sub(2)..=(cy + 2).min(h - 1) {
+            let row = c * h * w + y * w;
+            for x in cx.saturating_sub(2)..=(cx + 2).min(w - 1) {
+                let value = data[row + x];
+                if value.is_finite() {
+                    values.push(value);
+                }
+            }
+        }
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(f32::total_cmp);
+        *slot = values[values.len() / 2] * inv_scale;
+    }
+    Some(out)
+}
+
+/// pointmap 采样的遮挡治理：置信度低于 `min_score` 的关键点（多为被遮挡或根本没认出的点，
+/// 采到的往往是背景的远处深度）沿相机射线挪到该人物可信点的深度中值处，画面位置不变。
+/// 一个可信点都没有时改用全部有效点的深度中值。
+pub fn settle_point_depths(points: &mut [(Keypoint2D, [f32; 3])], min_score: f32) {
+    let mut depths: Vec<f32> = points.iter().filter(|(k, _)| k.score >= min_score).map(|(_, p)| p[2]).collect();
+    if depths.is_empty() {
+        depths = points.iter().map(|(_, p)| p[2]).collect();
+    }
+    depths.retain(|z| z.is_finite() && *z > 1e-4);
+    if depths.is_empty() {
+        return;
+    }
+    depths.sort_by(f32::total_cmp);
+    let depth = depths[depths.len() / 2];
+    for (_k, p) in points.iter_mut().filter(|(k, _)| k.score < min_score) {
+        // 缩放相机空间向量，点仍落在同一条视线上
+        if p[2].is_finite() && p[2] > 1e-4 {
+            let ratio = depth / p[2];
+            p[0] *= ratio;
+            p[1] *= ratio;
+        }
+        p[2] = depth;
+    }
+}
+
 /// 从 308 个原生点里取 COCO17。
 pub fn sapiens2_coco17(native: &[Keypoint2D]) -> Result<Vec<Keypoint2D>, String> {
     if native.len() < SAPIENS2_KEYPOINT_COUNT {
@@ -282,6 +363,79 @@ mod tests {
         assert_eq!(hand[20].x, 58.0); // 小指末节（原生 42 + 16）
         assert_eq!(hand[17].x, 61.0); // 小指第一节（原生 42 + 19）
         assert_eq!(hand.len(), 21);
+    }
+
+    #[test]
+    fn maps_source_points_into_model_input_and_back() {
+        let rect = sapiens2_canvas_rect(1000, 500, 768, 1024);
+        for (x, y) in [(500.0, 250.0), (0.0, 0.0), (999.0, 499.0), (123.4, 456.7)] {
+            let source = Keypoint2D { x, y, score: 0.8 };
+            let (u, v) = source_to_sapiens2_input(&source, rect, 768, 1024);
+            let back = sapiens2_to_source(&Keypoint2D { x: u, y: v, score: 0.8 }, rect, 768, 1024);
+            assert!((back.x - x).abs() < 1e-3 && (back.y - y).abs() < 1e-3, "({x}, {y}) -> ({u}, {v}) -> ({}, {})", back.x, back.y);
+        }
+        // 画面正中（像素 499.5, 249.5）落在模型输入的正中
+        let (u, v) = source_to_sapiens2_input(&Keypoint2D { x: 499.5, y: 249.5, score: 1.0 }, rect, 768, 1024);
+        assert!((u - 383.5).abs() < 1e-3 && (v - 511.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn samples_pointmap_with_a_robust_neighborhood_median() {
+        // 4x4 的图：通道 c 在 (y, x) 处的值为 c*100 + x*16 + y
+        let shape = [1, 3, 4, 4];
+        let mut data = vec![0.0f32; 48];
+        for c in 0..3 {
+            for y in 0..4 {
+                for x in 0..4 {
+                    data[c * 16 + y * 4 + x] = (c * 100 + x * 16 + y) as f32;
+                }
+            }
+        }
+        // 一个飞点与两个 NaN 都不该左右中值
+        data[0] = 1e9;
+        data[1] = f32::NAN;
+        data[4] = f32::NAN;
+        // 左上角：邻域被图边裁成 3x3；通道 0 去掉两个 NaN 后 7 个值的中位是 32，其余通道是正中一格
+        let sample = pointmap_sample(&shape, &data, 2.0, 0.0, 0.0, 4, 4).unwrap();
+        for (got, want) in sample.iter().zip([32.0f32, 117.0, 217.0]) {
+            assert!((got - want / 2.0).abs() < 1e-4, "{sample:?}");
+        }
+        // 右下角：邻域只剩 x、y 都不小于 1 的 3x3，中位是 34
+        assert_eq!(pointmap_sample(&shape, &data, 0.0, 3.0, 3.0, 4, 4).unwrap(), [34.0, 134.0, 234.0]);
+        // 输入比输出图大时按比例换算格位：8x8 输入上的 (6, 6) 落在 4x4 图的 (3, 3)
+        assert_eq!(pointmap_sample(&shape, &data, 1.0, 6.0, 6.0, 8, 8).unwrap(), [34.0, 134.0, 234.0]);
+        // 图外、非有限坐标、尺寸不符都返回 None
+        assert!(pointmap_sample(&shape, &data, 1.0, -0.6, 1.0, 4, 4).is_none());
+        assert!(pointmap_sample(&shape, &data, 1.0, 3.5, 1.0, 4, 4).is_none());
+        assert!(pointmap_sample(&shape, &data, 1.0, 7.0, 7.0, 8, 8).is_none());
+        assert!(pointmap_sample(&shape, &data, 1.0, f32::NAN, 1.0, 4, 4).is_none());
+        assert!(pointmap_sample(&[1, 3, 4], &data, 1.0, 1.0, 1.0, 4, 4).is_none());
+        assert!(pointmap_sample(&shape, &data[..40], 1.0, 1.0, 1.0, 4, 4).is_none());
+    }
+
+    #[test]
+    fn moves_low_confidence_points_to_the_person_depth() {
+        let point = |x: f32, score: f32, p: [f32; 3]| (Keypoint2D { x, y: 0.0, score }, p);
+        let mut points = vec![
+            point(0.0, 0.9, [0.1, 0.2, 3.0]),
+            point(0.0, 0.8, [0.2, 0.3, 3.2]),
+            point(0.0, 0.05, [5.0, 6.0, 40.0]), // 认错的点采到了远处的背景
+            point(0.0, 0.2, [f32::NAN, 0.0, -1.0]),
+        ];
+        settle_point_depths(&mut points, 0.3);
+        assert_eq!(points[0].1, [0.1, 0.2, 3.0]);
+        assert_eq!(points[1].1, [0.2, 0.3, 3.2]);
+        // 深度取可信点的上中位 3.2；x、y 按同一比例缩放，点仍在原来的视线上
+        assert!((points[2].1[0] - 5.0 * 3.2 / 40.0).abs() < 1e-5);
+        assert!((points[2].1[1] - 6.0 * 3.2 / 40.0).abs() < 1e-5);
+        assert_eq!(points[2].1[2], 3.2);
+        // 原深度无效时只改深度
+        assert!(points[3].1[0].is_nan());
+        assert_eq!(&points[3].1[1..], &[0.0, 3.2]);
+        // 一个可信点都没有：改用全部有效点的深度中值
+        let mut all_low = vec![point(0.0, 0.1, [0.0, 0.0, 2.0]), point(0.0, 0.1, [0.0, 0.0, 8.0]), point(0.0, 0.1, [0.0, 0.0, 4.0])];
+        settle_point_depths(&mut all_low, 0.3);
+        assert!(all_low.iter().all(|(_, p)| p[2] == 4.0));
     }
 
     #[test]

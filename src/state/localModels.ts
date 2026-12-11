@@ -180,9 +180,9 @@ export function isModelReady(id: string): boolean {
   return st === "verified" || st === "unverified" || st === "hash_mismatch";
 }
 
-/** 找出运行该模型时还缺失的组件 ID 列表（包含 runtime 与共享 detector）。 */
-export function missingAssetsFor(modelId: string, activeDetectorId: string): string[] {
-  return requiredAssetIds(modelId, activeDetectorId).filter((id) => !isModelReady(id));
+/** 找出运行该模型时还缺失的组件 ID 列表（包含 runtime、共享 detector 与 pointmap 所需的 2D 姿势模型）。 */
+export function missingAssetsFor(modelId: string, activeDetectorId: string, activePose2dId?: string): string[] {
+  return requiredAssetIds(modelId, activeDetectorId, activePose2dId).filter((id) => !isModelReady(id));
 }
 
 /** 仅校验单个模型文件（下载完成后只算当前文件的 SHA-256，避免重复扫描其他已安装大文件）。 */
@@ -273,14 +273,15 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
   }
 }
 
-/** 下载某个模型及其缺失的全部依赖（先 runtime、再 detector、最后模型本体）。 */
+/** 下载某个模型及其缺失的全部依赖（先 runtime、再 detector、然后 2D 姿势模型、最后模型本体）。 */
 export async function downloadModelWithDeps(
   modelId: string,
   activeDetectorId: string,
   mirrorOverride?: string,
+  activePose2dId?: string,
 ): Promise<void> {
   await refreshLocalModels({ verifyOnline: false, mirrorOverride });
-  const required = requiredAssetIds(modelId, activeDetectorId);
+  const required = requiredAssetIds(modelId, activeDetectorId, activePose2dId);
   for (const id of required) {
     // 若用户点击的就是该模型本身（例如重新下载校验不匹配的文件），即使已存在也强制重下
     if (id !== modelId && isModelReady(id)) continue;

@@ -5,7 +5,7 @@
  * 默认直连 Hugging Face 官方站；填写镜像站地址时自动切换镜像域名。
  */
 
-export type LocalModelCategory = "runtime" | "detector" | "depth" | "pose2d" | "pose3d" | "pointmap";
+export type LocalModelCategory = "runtime" | "detector" | "depth" | "pose2d" | "pose3d";
 export type ExecutionProviderMode = "auto" | "cpu";
 
 /** 多文件模型中的一个文件（例如 `.onnx` 图与 `.onnx.data` 外部权重）。 */
@@ -41,6 +41,8 @@ export interface LocalModelSpec {
   readonly zipEntry?: string;
   /** 是否依赖共享人体检测器（yolox_s / yolox_l / rf-detr-*）。 */
   readonly requiresDetector?: boolean;
+  /** 是否依赖自顶向下的 2D 姿势模型（pointmap 只在 2D 关键点处取三维坐标）。 */
+  readonly requiresPose2d?: boolean;
   /** 是否依赖 ONNX Runtime（runtime 本身除外）。 */
   readonly requiresRuntime?: boolean;
   /** 多文件模型的全部文件；缺省表示单文件模型（即 relativePath 与 hfPath 本身）。 */
@@ -281,6 +283,79 @@ export const LOCAL_MODELS: readonly LocalModelSpec[] = [
     requiresRuntime: true,
     requiresDetector: true,
   },
+  {
+    id: "sapiens2-pointmap-0.4b",
+    category: "pose3d",
+    relativePath: "pointmap/pointmap_0.4b_fp32.onnx",
+    name: "Sapiens2 Pointmap 0.4B (3D)",
+    descriptionKey: "models.desc.sapiens2_pointmap_04b",
+    approxSizeMB: 2119,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pointmap/pointmap_0.4b_fp32.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    requiresPose2d: true,
+    files: [
+      { relativePath: "pointmap/pointmap_0.4b_fp32.onnx", hfPath: "pointmap/pointmap_0.4b_fp32.onnx", approxSizeMB: 4 },
+      { relativePath: "pointmap/pointmap_0.4b_fp32.onnx.data", hfPath: "pointmap/pointmap_0.4b_fp32.onnx.data", approxSizeMB: 2115 },
+    ],
+  },
+  {
+    id: "sapiens2-pointmap-0.8b",
+    category: "pose3d",
+    relativePath: "pointmap/pointmap_0.8b_fp32.onnx",
+    name: "Sapiens2 Pointmap 0.8B (3D)",
+    descriptionKey: "models.desc.sapiens2_pointmap_08b",
+    approxSizeMB: 3875,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pointmap/pointmap_0.8b_fp32.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    requiresPose2d: true,
+    files: [
+      { relativePath: "pointmap/pointmap_0.8b_fp32.onnx", hfPath: "pointmap/pointmap_0.8b_fp32.onnx", approxSizeMB: 5 },
+      { relativePath: "pointmap/pointmap_0.8b_fp32.onnx.data", hfPath: "pointmap/pointmap_0.8b_fp32.onnx.data", approxSizeMB: 3870 },
+    ],
+  },
+  {
+    id: "sapiens2-pointmap-1b",
+    category: "pose3d",
+    relativePath: "pointmap/pointmap_1b_fp32.onnx",
+    name: "Sapiens2 Pointmap 1B (3D)",
+    descriptionKey: "models.desc.sapiens2_pointmap_1b",
+    approxSizeMB: 6525,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pointmap/pointmap_1b_fp32.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    requiresPose2d: true,
+    files: [
+      { relativePath: "pointmap/pointmap_1b_fp32.onnx", hfPath: "pointmap/pointmap_1b_fp32.onnx", approxSizeMB: 6 },
+      { relativePath: "pointmap/pointmap_1b_fp32.onnx.data", hfPath: "pointmap/pointmap_1b_fp32.onnx.data", approxSizeMB: 6519 },
+    ],
+  },
+  {
+    id: "sapiens2-pointmap-5b-int8",
+    category: "pose3d",
+    relativePath: "pointmap/pointmap_5b_int8.onnx",
+    name: "Sapiens2 Pointmap 5B INT8 (3D, CPU)",
+    descriptionKey: "models.desc.sapiens2_pointmap_5b",
+    approxSizeMB: 6212,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pointmap/pointmap_5b_int8.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    requiresPose2d: true,
+    cpuOnly: true,
+    files: [
+      { relativePath: "pointmap/pointmap_5b_int8.onnx", hfPath: "pointmap/pointmap_5b_int8.onnx", approxSizeMB: 17 },
+      { relativePath: "pointmap/pointmap_5b_int8.onnx.data", hfPath: "pointmap/pointmap_5b_int8.onnx.data", approxSizeMB: 6195 },
+    ],
+  },
 ];
 
 const MODEL_MAP = new Map<string, LocalModelSpec>(LOCAL_MODELS.map((m) => [m.id, m]));
@@ -350,8 +425,15 @@ export function resolveModelDownloadUrl(spec: LocalModelSpec, hfMirrorUrl?: unkn
   return `${origin}/${spec.hfRepo}/resolve/main/${hfPath ?? spec.hfPath}`;
 }
 
-/** 给出执行该模型前需要准备好的全部组件 ID（按依赖顺序：runtime -> detector -> model）。 */
-export function requiredAssetIds(modelId: string, activeDetectorId: string): string[] {
+/** pointmap 取三维坐标时使用的 2D 姿势模型：必须是自顶向下的（逐人出关键点，依赖检测器）。
+ *  YOLO11-Pose 是自底向上的，没法逐人裁剪推理，换成 DWPose。 */
+export function topDownPose2dModel(activePose2dId: string): string {
+  const spec = localModelSpec(activePose2dId);
+  return spec?.category === "pose2d" && spec.requiresDetector ? spec.id : "dwpose-ll-384";
+}
+
+/** 给出执行该模型前需要准备好的全部组件 ID（按依赖顺序：runtime -> detector -> 2D pose -> model）。 */
+export function requiredAssetIds(modelId: string, activeDetectorId: string, activePose2dId?: string): string[] {
   const spec = localModelSpec(modelId);
   if (!spec) return [];
   const ids: string[] = [];
@@ -360,6 +442,7 @@ export function requiredAssetIds(modelId: string, activeDetectorId: string): str
     const det = localModelSpec(activeDetectorId)?.category === "detector" ? activeDetectorId : "yolox-s";
     ids.push(det);
   }
+  if (spec.requiresPose2d) ids.push(topDownPose2dModel(activePose2dId ?? ""));
   if (!ids.includes(spec.id)) ids.push(spec.id);
   return ids;
 }

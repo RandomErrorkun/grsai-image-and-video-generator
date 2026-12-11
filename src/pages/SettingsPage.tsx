@@ -476,8 +476,9 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
     if (spec.manualDownload) return;
     const mirror = activeSub === "local_models" ? subDraft.hf_mirror_url : draft.hf_mirror_url;
     const detector = activeSub === "local_models" ? subDraft.extract_detector_model : draft.extract_detector_model;
+    const pose2d = activeSub === "local_models" ? subDraft.extract_pose2d_model : draft.extract_pose2d_model;
     try {
-      await downloadModelWithDeps(spec.id, detector, mirror);
+      await downloadModelWithDeps(spec.id, detector, mirror, pose2d);
       notice("success", t("common.success"), t("settings.models.download_done", { name: spec.name }));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

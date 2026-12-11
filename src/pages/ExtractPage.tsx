@@ -44,6 +44,7 @@ import {
   localModelSpec,
   normalizeExecutionProvider,
   normalizeModelSelection,
+  topDownPose2dModel,
 } from "../core/localModels";
 import { useConfigValue } from "../hooks/useConfigValue";
 import { useTr } from "../hooks/useLanguage";
@@ -143,6 +144,10 @@ export default function ExtractPage() {
     "detector",
     DEFAULT_CONFIG.extract_detector_model,
   );
+  // pointmap 只在自顶向下 2D 模型的关键点处取三维坐标
+  const pose3dPose2dModel = localModelSpec(activePose3dModel)?.requiresPose2d
+    ? topDownPose2dModel(activePose2dModel)
+    : null;
   const epMode = normalizeExecutionProvider(
     useConfigValue("extract_execution_provider", DEFAULT_CONFIG.extract_execution_provider),
   );
@@ -221,10 +226,8 @@ export default function ExtractPage() {
     return { w: 0, h: 0 };
   }, [previewTab, pose2dResult, pose3dResult]);
 
-  // 当前结果带 Sapiens2 原生点位时才显示「原生骨架」样式开关
-  const hasNativePose =
-    previewTab === "pose2d" &&
-    Boolean(pose2dResult?.people.some((person) => person.native?.format === "sapiens2"));
+  // 当前结果带 Sapiens2 原生点位时才显示「原生骨架」样式开关（pointmap 搭配 Sapiens2 姿势的 3D 结果也带）
+  const hasNativePose = activePosePeople.some((person) => person.native?.format === "sapiens2");
 
   // 原图变化时清空旧提取结果并预加载 Image 供原图叠加使用
   const onSourceChange = useCallback((paths: string[]) => {
@@ -283,7 +286,7 @@ export default function ExtractPage() {
 
   const checkMissingAndWarn = async (modelId: string): Promise<boolean> => {
     await refreshLocalModels({ verifyOnline: false });
-    const missing = missingAssetsFor(modelId, activeDetectorModel);
+    const missing = missingAssetsFor(modelId, activeDetectorModel, activePose2dModel);
     if (missing.length === 0) return true;
     const names = missing.map((id) => localModelSpec(id)?.name ?? id).join(", ");
     notice("warning", t("extract.model_missing_title"), t("extract.model_missing_msg", { models: names }));
@@ -385,13 +388,19 @@ export default function ExtractPage() {
     const modelPath = modelFilePathById(activePose3dModel);
     const detectorPath = modelFilePathById(activeDetectorModel);
     if (!runtimeDll || !modelPath || !detectorPath) return;
+    const pose2dModelId = pose3dPose2dModel;
+    const pose2dPath = pose2dModelId ? modelFilePathById(pose2dModelId) : null;
 
     setBusyTask("pose3d");
     try {
       const res = await platform.extract.extractPose3D({
         runtimeDll,
+        modelId: activePose3dModel,
         modelPath,
+        detectorModelId: activeDetectorModel,
         detectorPath,
+        pose2dModelId,
+        pose2dPath,
         imagePath: imgPath,
         maxEdge: resizeInput ? extractMaxEdge : 0,
         epMode,
@@ -699,7 +708,7 @@ export default function ExtractPage() {
           <div className="extract-active-models">
             <div>{`${t("settings.models.cat.depth")}: ${localModelSpec(activeDepthModel)?.name ?? activeDepthModel}`}</div>
             <div>{`${t("settings.models.cat.pose2d")}: ${localModelSpec(activePose2dModel)?.name ?? activePose2dModel}`}</div>
-            <div>{`${t("settings.models.cat.pose3d")}: ${localModelSpec(activePose3dModel)?.name ?? activePose3dModel}`}</div>
+            <div>{`${t("settings.models.cat.pose3d")}: ${localModelSpec(activePose3dModel)?.name ?? activePose3dModel}${pose3dPose2dModel ? ` + ${localModelSpec(pose3dPose2dModel)?.name ?? pose3dPose2dModel}` : ""}`}</div>
           </div>
         </div>
 

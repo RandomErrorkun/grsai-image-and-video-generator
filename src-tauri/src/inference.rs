@@ -20,8 +20,10 @@ use std::{
 
 use crate::pose_formats::{
     decode_rfdetr_persons, decode_sapiens2_heatmaps, is_cpu_only, is_rfdetr_detector,
-    is_sapiens2_pose, needs_dml_patch, RFDETR_NMS_IOU, RFDETR_PERSON_THRESHOLD, sapiens2_canvas_rect,
-    sapiens2_coco17, sapiens2_hand_to_openpose, sapiens2_person_rect, sapiens2_to_source,
+    is_sapiens2_pointmap, is_sapiens2_pose, needs_dml_patch, pointmap_sample,
+    settle_point_depths, source_to_sapiens2_input, RFDETR_NMS_IOU, RFDETR_PERSON_THRESHOLD,
+    sapiens2_canvas_rect, sapiens2_coco17, sapiens2_hand_to_openpose, sapiens2_person_rect,
+    sapiens2_to_source,
 };
 
 use half::f16;
@@ -101,6 +103,9 @@ pub struct DetectedPerson3D {
     pub left_hand: Vec<Keypoint2D>,
     pub right_hand: Vec<Keypoint2D>,
     pub face: Vec<Keypoint2D>,
+    /// 2D 阶段模型的原生点位（pointmap 后端搭配 Sapiens2 姿势时有）。
+    #[serde(default)]
+    pub native: Option<NativePose>,
     pub world15: WorldPose15,
     pub points2d: HashMap<String, [f32; 2]>,
 }
@@ -1370,6 +1375,81 @@ fn decode_simcc_axis(slice: &[f32]) -> (f32, f32) {
 }
 
 /// 2D 姿势管线：支持 DWPose 133 点与 YOLO11s-Pose 17 点。
+/// DWPose 单人推理：按检测框裁剪后跑 SimCC，返回 (OpenPose 字段, COCO17 原图坐标, 提供程序名)。
+fn run_dwpose_person(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    model_path: &Path,
+    rgb: &RgbImage,
+    bbox: &DetBox,
+    ep_mode: &str,
+    gpu_device_id: u32,
+) -> Result<(DetectedPerson2D, Vec<Keypoint2D>, String), String> {
+    let (target_h, target_w, outputs, provider) = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
+        let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
+        let (tensor, rect) = crop_person_for_simcc(rgb, bbox, tw, th);
+        let provider = cached.provider.clone();
+        let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
+        (th, tw, (outputs, rect), provider)
+    };
+    let (outputs, [left, top, bw, bh]) = outputs;
+    if outputs.len() < 2 {
+        return Err("DWPose model expected 2 SimCC outputs (simcc_x, simcc_y)".to_string());
+    }
+    let (sx_shape, sx_data) = &outputs[0];
+    let (sy_shape, sy_data) = &outputs[1];
+    let num_kpts = *sx_shape.get(1).unwrap_or(&0);
+    let x_bins = *sx_shape.get(2).unwrap_or(&1);
+    let y_bins = *sy_shape.get(2).unwrap_or(&1);
+    if num_kpts < 17 || sy_shape.get(1) != Some(&num_kpts) {
+        return Err(format!("Unexpected DWPose output shapes: {sx_shape:?}, {sy_shape:?}"));
+    }
+
+    let split_x = (x_bins as f32 / target_w as f32).max(1.0);
+    let split_y = (y_bins as f32 / target_h as f32).max(1.0);
+    let mut all_kpts = Vec::with_capacity(num_kpts);
+    for k in 0..num_kpts {
+        let (ix, vx) = decode_simcc_axis(&sx_data[k * x_bins..(k + 1) * x_bins]);
+        let (iy, vy) = decode_simcc_axis(&sy_data[k * y_bins..(k + 1) * y_bins]);
+        all_kpts.push(Keypoint2D {
+            x: left + ((ix / split_x) / target_w as f32) * bw,
+            y: top + ((iy / split_y) / target_h as f32) * bh,
+            score: vx.min(vy),
+        });
+    }
+
+    let face = if num_kpts >= 91 {
+        all_kpts[23..91].to_vec()
+    } else {
+        Vec::new()
+    };
+    let left_hand = if num_kpts >= 112 {
+        all_kpts[91..112].to_vec()
+    } else {
+        Vec::new()
+    };
+    let right_hand = if num_kpts >= 133 {
+        all_kpts[112..133].to_vec()
+    } else {
+        Vec::new()
+    };
+    let person = DetectedPerson2D {
+        bbox: [bbox.x1, bbox.y1, bbox.x2, bbox.y2],
+        score: bbox.score,
+        body: coco17_to_openpose18(&all_kpts[..17]),
+        left_hand,
+        right_hand,
+        face,
+        native: None,
+    };
+    Ok((person, all_kpts[..17].to_vec(), provider))
+}
+
 fn run_pose2d_pipeline(
     state: &InferenceState,
     runtime_dll: &Path,
@@ -1441,73 +1521,9 @@ fn run_pose2d_pipeline(
     let mut final_provider = "CPU".to_string();
 
     for bbox in &detection.boxes {
-        let (target_h, target_w, outputs, provider) = {
-            let mut guard = state
-                .inner
-                .lock()
-                .map_err(|_| "Inference engine lock poisoned".to_string())?;
-            let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
-            let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
-            let (tensor, rect) = crop_person_for_simcc(&rgb, bbox, tw, th);
-            let provider = cached.provider.clone();
-            let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
-            (th, tw, (outputs, rect), provider)
-        };
+        let (person, _coco17, provider) = run_dwpose_person(state, runtime_dll, model_path, &rgb, bbox, ep_mode, gpu_device_id)?;
         final_provider = provider;
-        let (outputs, [left, top, bw, bh]) = outputs;
-        if outputs.len() < 2 {
-            return Err("DWPose model expected 2 SimCC outputs (simcc_x, simcc_y)".to_string());
-        }
-        let (sx_shape, sx_data) = &outputs[0];
-        let (sy_shape, sy_data) = &outputs[1];
-        let num_kpts = *sx_shape.get(1).unwrap_or(&0);
-        let x_bins = *sx_shape.get(2).unwrap_or(&1);
-        let y_bins = *sy_shape.get(2).unwrap_or(&1);
-        if num_kpts < 17 || sy_shape.get(1) != Some(&num_kpts) {
-            return Err(format!("Unexpected DWPose output shapes: {sx_shape:?}, {sy_shape:?}"));
-        }
-
-        let split_x = (x_bins as f32 / target_w as f32).max(1.0);
-        let split_y = (y_bins as f32 / target_h as f32).max(1.0);
-        let mut all_kpts = Vec::with_capacity(num_kpts);
-        for k in 0..num_kpts {
-            let (ix, vx) = decode_simcc_axis(&sx_data[k * x_bins..(k + 1) * x_bins]);
-            let (iy, vy) = decode_simcc_axis(&sy_data[k * y_bins..(k + 1) * y_bins]);
-            let px = left + ((ix / split_x) / target_w as f32) * bw;
-            let py = top + ((iy / split_y) / target_h as f32) * bh;
-            all_kpts.push(Keypoint2D {
-                x: px,
-                y: py,
-                score: vx.min(vy),
-            });
-        }
-
-        let body = coco17_to_openpose18(&all_kpts[..17]);
-        let face = if num_kpts >= 91 {
-            all_kpts[23..91].to_vec()
-        } else {
-            Vec::new()
-        };
-        let left_hand = if num_kpts >= 112 {
-            all_kpts[91..112].to_vec()
-        } else {
-            Vec::new()
-        };
-        let right_hand = if num_kpts >= 133 {
-            all_kpts[112..133].to_vec()
-        } else {
-            Vec::new()
-        };
-
-        people.push(DetectedPerson2D {
-            bbox: [bbox.x1, bbox.y1, bbox.x2, bbox.y2],
-            score: bbox.score,
-            body,
-            left_hand,
-            right_hand,
-            face,
-            native: None,
-        });
+        people.push(person);
     }
 
     Ok(Pose2DExtractResult {
@@ -1759,11 +1775,16 @@ fn build_lift_points2d(body18: &[Keypoint2D]) -> HashMap<String, [f32; 2]> {
     map
 }
 
+/// 3D 姿势按模型 ID 分流：Sapiens2 pointmap 走整图深度采样，其余为 RTMW3D-X。
+#[allow(clippy::too_many_arguments)]
 fn run_pose3d_pipeline(
     state: &InferenceState,
     runtime_dll: &Path,
+    model_id: &str,
     model_path: &Path,
+    detector_id: &str,
     detector_path: &Path,
+    pose2d: Option<(&str, &Path)>,
     image_path: &Path,
     data_dir: &Path,
     max_edge: u32,
@@ -1771,11 +1792,31 @@ fn run_pose3d_pipeline(
     gpu_device_id: u32,
     save_resized_to_input: bool,
 ) -> Result<Pose3DExtractResult, String> {
+    if is_sapiens2_pointmap(model_id) {
+        let (pose2d_id, pose2d_path) = pose2d.ok_or("Pointmap needs a 2D pose model.")?;
+        return run_pointmap_pipeline(
+            state,
+            runtime_dll,
+            model_id,
+            model_path,
+            detector_id,
+            detector_path,
+            pose2d_id,
+            pose2d_path,
+            image_path,
+            data_dir,
+            max_edge,
+            ep_mode,
+            gpu_device_id,
+            save_resized_to_input,
+        );
+    }
+
     let t0 = Instant::now();
     let (rgb, resized_input) =
         load_and_prepare_image(image_path, max_edge, Some(data_dir), save_resized_to_input)?;
     let (orig_w, orig_h) = (rgb.width(), rgb.height());
-    let detection = run_yolox_detector(state, runtime_dll, detector_path, &rgb, ep_mode, gpu_device_id)?;
+    let detection = run_person_detector(state, runtime_dll, detector_id, detector_path, &rgb, ep_mode, gpu_device_id)?;
 
     let mut people = Vec::with_capacity(detection.boxes.len());
     let mut final_provider = "CPU".to_string();
@@ -1896,6 +1937,7 @@ fn run_pose3d_pipeline(
             left_hand,
             right_hand,
             face,
+            native: None,
             world15,
             points2d,
         });
@@ -1906,6 +1948,166 @@ fn run_pose3d_pipeline(
         height: orig_h,
         people,
         provider: final_provider,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+        resized_input,
+        detector_fallback: detection.fallback,
+        detector_degenerate: detection.degenerate,
+    })
+}
+
+// ======================= 3D Pose (Sapiens2 Pointmap) =======================
+
+/// 自顶向下的 2D 姿势逐人推理（按模型 ID 分流到 Sapiens2 或 DWPose），返回 (人物, 该人物的 COCO17 原图坐标)。
+#[allow(clippy::too_many_arguments)]
+fn run_topdown_pose_people(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    pose2d_id: &str,
+    pose2d_path: &Path,
+    boxes: &[DetBox],
+    fallback_whole_image: bool,
+    rgb: &RgbImage,
+    ep_mode: &str,
+    gpu_device_id: u32,
+) -> Result<Vec<(DetectedPerson2D, Vec<Keypoint2D>)>, String> {
+    if is_sapiens2_pose(pose2d_id) {
+        let (people, _provider) = run_sapiens2_pose(
+            state,
+            runtime_dll,
+            pose2d_path,
+            pose2d_id,
+            boxes,
+            fallback_whole_image,
+            rgb,
+            ep_mode,
+            gpu_device_id,
+        )?;
+        return people
+            .into_iter()
+            .map(|person| {
+                let native = person.native.as_ref().ok_or("Sapiens2 result has no native keypoints")?;
+                let coco17 = sapiens2_coco17(&native.keypoints)?;
+                Ok((person, coco17))
+            })
+            .collect();
+    }
+    boxes
+        .iter()
+        .map(|bbox| {
+            let (person, coco17, _provider) =
+                run_dwpose_person(state, runtime_dll, pose2d_path, rgb, bbox, ep_mode, gpu_device_id)?;
+            Ok((person, coco17))
+        })
+        .collect()
+}
+
+/// pointmap 后端的 3D 姿势：整图预测逐像素相机坐标（X 向右、Y 向下、Z 为离相机的距离，米制），
+/// 再在 2D 模型给出的 COCO17 关键点处取 (x, y, z)。2D 阶段的人物框、OpenPose 字段与原生点位原样带回。
+#[allow(clippy::too_many_arguments)]
+fn run_pointmap_pipeline(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    model_id: &str,
+    model_path: &Path,
+    detector_id: &str,
+    detector_path: &Path,
+    pose2d_id: &str,
+    pose2d_path: &Path,
+    image_path: &Path,
+    data_dir: &Path,
+    max_edge: u32,
+    ep_mode: &str,
+    gpu_device_id: u32,
+    save_resized_to_input: bool,
+) -> Result<Pose3DExtractResult, String> {
+    let t0 = Instant::now();
+    let (rgb, resized_input) =
+        load_and_prepare_image(image_path, max_edge, Some(data_dir), save_resized_to_input)?;
+    let (orig_w, orig_h) = (rgb.width(), rgb.height());
+    let detection = run_person_detector(state, runtime_dll, detector_id, detector_path, &rgb, ep_mode, gpu_device_id)?;
+    let people2d = run_topdown_pose_people(
+        state,
+        runtime_dll,
+        pose2d_id,
+        pose2d_path,
+        &detection.boxes,
+        detection.fallback,
+        &rgb,
+        ep_mode,
+        gpu_device_id,
+    )?;
+
+    // int8 量化版只适合 CPU
+    let ep_mode = if is_cpu_only(model_id) { "cpu" } else { ep_mode };
+    let (in_h, in_w) = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, needs_dml_patch(model_id))?;
+        input_spatial_dims(&cached.session, 1024, 768)
+    };
+    // 与 Sapiens2 姿势同一套预处理：BGR、0~255 像素值直接减均值除标准差；整图等比缩放后居中
+    const MEAN: [f32; 3] = [123.675, 116.28, 103.53];
+    const STD: [f32; 3] = [58.395, 57.12, 57.375];
+    let rect = sapiens2_canvas_rect(orig_w, orig_h, in_w, in_h);
+    let tensor = resample_rect_tensor(&rgb, rect, in_w, in_h, MEAN, STD, true);
+    let (outputs, provider) = run_with_cpu_fallback(
+        state,
+        runtime_dll,
+        model_path,
+        ep_mode,
+        gpu_device_id,
+        needs_dml_patch(model_id),
+        tensor,
+    )?;
+    // 输出名随模型大小而变，按位置读：第 0 个是坐标图 [1, 3, H, W]，第 1 个是 scale
+    let (map_shape, map_data) = outputs.first().ok_or("Pointmap returned no output")?;
+    let scale = outputs.get(1).and_then(|(_, data)| data.first().copied()).unwrap_or(1.0);
+
+    let mut people = Vec::with_capacity(people2d.len());
+    for ((person2d, coco17), bbox) in people2d.iter().zip(&detection.boxes) {
+        let mut points: Vec<(Keypoint2D, [f32; 3])> = Vec::with_capacity(coco17.len());
+        let mut off_canvas: Vec<usize> = Vec::new();
+        for (index, pt) in coco17.iter().enumerate() {
+            let (u, v) = source_to_sapiens2_input(pt, rect, in_w, in_h);
+            match pointmap_sample(map_shape, map_data, scale, u, v, in_w, in_h) {
+                Some(sample) => points.push((pt.clone(), sample)),
+                None => off_canvas.push(index),
+            }
+        }
+        // 画面外的关键点用该人物其余点的逐轴中值补位
+        if !off_canvas.is_empty() && !points.is_empty() {
+            let mut fill = [0.0f32; 3];
+            for (axis, slot) in fill.iter_mut().enumerate() {
+                let mut values: Vec<f32> = points.iter().map(|(_, p)| p[axis]).collect();
+                values.sort_by(f32::total_cmp);
+                *slot = values[values.len() / 2];
+            }
+            for index in off_canvas {
+                points.insert(index, (coco17[index].clone(), fill));
+            }
+        }
+        settle_point_depths(&mut points, 0.3);
+        let pts3d: Vec<[f32; 3]> = points.iter().map(|(_, p)| *p).collect();
+        people.push(DetectedPerson3D {
+            bbox: [bbox.x1, bbox.y1, bbox.x2, bbox.y2],
+            score: bbox.score,
+            body: person2d.body.clone(),
+            left_hand: person2d.left_hand.clone(),
+            right_hand: person2d.right_hand.clone(),
+            face: person2d.face.clone(),
+            native: person2d.native.clone(),
+            world15: build_world15_from_coco17_3d(&pts3d),
+            points2d: build_lift_points2d(&person2d.body),
+        });
+    }
+
+    Ok(Pose3DExtractResult {
+        width: orig_w,
+        height: orig_h,
+        people,
+        provider,
         elapsed_ms: t0.elapsed().as_millis() as u64,
         resized_input,
         detector_fallback: detection.fallback,
@@ -2003,8 +2205,12 @@ pub async fn extract_pose2d(
 pub async fn extract_pose3d(
     state: State<'_, InferenceState>,
     runtime_dll: String,
+    model_id: String,
     model_path: String,
+    detector_model_id: String,
     detector_path: String,
+    pose2d_model_id: Option<String>,
+    pose2d_path: Option<String>,
     image_path: String,
     data_dir: String,
     max_edge: u32,
@@ -2017,11 +2223,18 @@ pub async fn extract_pose3d(
     let keep_resize = save_resized_to_input.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         let dev_id = resolve_gpu_device_id(req_dev);
+        let pose2d = match (pose2d_model_id.as_deref(), pose2d_path.as_deref()) {
+            (Some(id), Some(path)) => Some((id, Path::new(path))),
+            _ => None,
+        };
         run_pose3d_pipeline(
             &state_cloned,
             Path::new(&runtime_dll),
+            &model_id,
             Path::new(&model_path),
+            &detector_model_id,
             Path::new(&detector_path),
+            pose2d,
             Path::new(&image_path),
             Path::new(&data_dir),
             max_edge,
@@ -2229,9 +2442,36 @@ mod tests {
         }
         let rtmw3d = models_dir.join("pose3d").join("rtmw3d-x-384x288.onnx");
         if det_model.is_file() && rtmw3d.is_file() {
-            let res = run_pose3d_pipeline(&state, &dll, &rtmw3d, &det_model, &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
+            let res = run_pose3d_pipeline(&state, &dll, "rtmw3d-x", &rtmw3d, "yolox-s", &det_model, None, &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
             println!("RTMW3D smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
+        }
+        let pointmap = models_dir.join("pointmap").join("pointmap_0.4b_fp32.onnx");
+        if rf_small.is_file() && sapiens.is_file() && pointmap.is_file() {
+            // pointmap 后端：检测器 + Sapiens2 姿势取 2D 点，整图 pointmap 在关键点处取三维坐标
+            let res = run_pose3d_pipeline(
+                &state,
+                &dll,
+                "sapiens2-pointmap-0.4b",
+                &pointmap,
+                "rf-detr-small",
+                &rf_small,
+                Some(("sapiens2-pose-0.4b", sapiens.as_path())),
+                &sample_img,
+                &tmp_dir,
+                512,
+                "auto",
+                best_gpu,
+                false,
+            )
+            .unwrap();
+            let native_len = res.people[0].native.as_ref().map_or(0, |n| n.keypoints.len());
+            println!("Pointmap smoke ok: provider={}, {}ms, people={}, native={native_len}", res.provider, res.elapsed_ms, res.people.len());
+            assert_eq!(native_len, 308);
+            assert!(res.people[0].world15.neck.iter().all(|v| v.is_finite()));
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+
+
 }

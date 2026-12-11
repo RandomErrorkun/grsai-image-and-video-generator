@@ -242,8 +242,15 @@ export interface ExtractApi {
   }): Promise<Pose2DExtractResult>;
   extractPose3D(params: {
     runtimeDll: string;
+    /** 3D 模型 ID：决定 Rust 侧走 RTMW3D 还是 pointmap 管线。 */
+    modelId: string;
     modelPath: string;
+    /** 检测器 ID：决定 Rust 侧按 RF-DETR 还是 YOLOX 解码。 */
+    detectorModelId: string;
     detectorPath: string;
+    /** pointmap 取三维坐标所用的自顶向下 2D 姿势模型；RTMW3D 不需要。 */
+    pose2dModelId?: string | null;
+    pose2dPath?: string | null;
     imagePath: string;
     maxEdge: number;
     epMode: string;

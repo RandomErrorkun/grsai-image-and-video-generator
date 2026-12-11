@@ -14,6 +14,7 @@ import {
   requiredAssetIds,
   resolveHfOrigin,
   resolveModelDownloadUrl,
+  topDownPose2dModel,
 } from "./localModels";
 
 describe("local model catalog", () => {
@@ -86,6 +87,52 @@ describe("local model catalog", () => {
     for (const spec of LOCAL_MODELS) {
       expect(localModelFiles(spec)[0]?.relativePath).toBe(spec.relativePath);
     }
+  });
+
+  it("declares the pointmap 3D models and chains the top-down 2D pose model they need", () => {
+    const pointmap = localModelSpec("sapiens2-pointmap-0.4b")!;
+    expect(pointmap).toMatchObject({ category: "pose3d", requiresDetector: true, requiresPose2d: true });
+    expect(localModelSpec("sapiens2-pointmap-5b-int8")).toMatchObject({ category: "pose3d", cpuOnly: true });
+    expect(localModelSpec("rtmw3d-x")?.requiresPose2d).toBeUndefined();
+    expect(localModelsByCategory("pose3d").map((m) => m.id)).toEqual([
+      "rtmw3d-x",
+      "sapiens2-pointmap-0.4b",
+      "sapiens2-pointmap-0.8b",
+      "sapiens2-pointmap-1b",
+      "sapiens2-pointmap-5b-int8",
+    ]);
+    expect(pointmap.files?.map((file) => file.relativePath)).toEqual([
+      "pointmap/pointmap_0.4b_fp32.onnx",
+      "pointmap/pointmap_0.4b_fp32.onnx.data",
+    ]);
+    expect(resolveModelDownloadUrl(pointmap, "", pointmap.files?.[1].hfPath)).toBe(
+      "https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pointmap/pointmap_0.4b_fp32.onnx.data",
+    );
+    // 2D 姿势模型选的是自顶向下的就用它；YOLO11-Pose 是自底向上的，换成 DWPose
+    expect(topDownPose2dModel("sapiens2-pose-0.8b")).toBe("sapiens2-pose-0.8b");
+    expect(topDownPose2dModel("dwpose-ll-384")).toBe("dwpose-ll-384");
+    expect(topDownPose2dModel("yolo11s-pose")).toBe("dwpose-ll-384");
+    expect(topDownPose2dModel("bogus")).toBe("dwpose-ll-384");
+    expect(requiredAssetIds("sapiens2-pointmap-0.4b", "rf-detr-small", "sapiens2-pose-0.4b")).toEqual([
+      RUNTIME_MODEL_ID,
+      "rf-detr-small",
+      "sapiens2-pose-0.4b",
+      "sapiens2-pointmap-0.4b",
+    ]);
+    expect(requiredAssetIds("sapiens2-pointmap-5b-int8", "yolox-s", "yolo11s-pose")).toEqual([
+      RUNTIME_MODEL_ID,
+      "yolox-s",
+      "dwpose-ll-384",
+      "sapiens2-pointmap-5b-int8",
+    ]);
+    // 不依赖 2D 模型的模型不受第 3 个参数影响
+    expect(requiredAssetIds("rtmw3d-x", "yolox-l", "sapiens2-pose-1b")).toEqual([RUNTIME_MODEL_ID, "yolox-l", "rtmw3d-x"]);
+    expect(requiredAssetIds("sapiens2-pointmap-0.4b", "rf-detr-small")).toEqual([
+      RUNTIME_MODEL_ID,
+      "rf-detr-small",
+      "dwpose-ll-384",
+      "sapiens2-pointmap-0.4b",
+    ]);
   });
 
   it("splits multi-file model ids and merges per-file status", () => {

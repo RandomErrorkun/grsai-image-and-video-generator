@@ -54,6 +54,7 @@ import {
   localModelSpec,
   normalizeExecutionProvider,
   normalizeModelSelection,
+  topDownPose2dModel,
 } from "../core/localModels";
 import {
   clampExportDimension,
@@ -582,6 +583,11 @@ export default function PosePage({ active }: PosePageProps) {
       "detector",
       DEFAULT_CONFIG.extract_detector_model,
     );
+    const pose2dId = normalizeModelSelection(
+      cfg.get("extract_pose2d_model", DEFAULT_CONFIG.extract_pose2d_model),
+      "pose2d",
+      DEFAULT_CONFIG.extract_pose2d_model,
+    );
     const modelId =
       kind === "pose3d"
         ? normalizeModelSelection(
@@ -589,14 +595,12 @@ export default function PosePage({ active }: PosePageProps) {
             "pose3d",
             DEFAULT_CONFIG.extract_pose3d_model,
           )
-        : normalizeModelSelection(
-            cfg.get("extract_pose2d_model", DEFAULT_CONFIG.extract_pose2d_model),
-            "pose2d",
-            DEFAULT_CONFIG.extract_pose2d_model,
-          );
+        : pose2dId;
+    // pointmap 只在自顶向下 2D 模型的关键点处取三维坐标
+    const pose3dPose2dId = kind === "pose3d" && localModelSpec(modelId)?.requiresPose2d ? topDownPose2dModel(pose2dId) : null;
 
     await refreshLocalModels({ verifyOnline: false });
-    const missing = missingAssetsFor(modelId, detectorId);
+    const missing = missingAssetsFor(modelId, detectorId, pose3dPose2dId ?? undefined);
     if (missing.length > 0) {
       const names = missing.map((id) => localModelSpec(id)?.name ?? id).join(", ");
       notice("warning", t("extract.model_missing_title"), t("extract.model_missing_msg", { models: names }));
@@ -607,6 +611,7 @@ export default function PosePage({ active }: PosePageProps) {
     const modelPath = modelFilePathById(modelId);
     const spec = localModelSpec(modelId);
     const detectorPath = spec?.requiresDetector ? modelFilePathById(detectorId) : null;
+    const pose2dPath = pose3dPose2dId ? modelFilePathById(pose3dPose2dId) : null;
     if (!runtimeDll || !modelPath) return;
 
     const resizeEnabled = cfg.get("image_resize_on_extract", DEFAULT_CONFIG.image_resize_on_extract) === true;
@@ -624,10 +629,15 @@ export default function PosePage({ active }: PosePageProps) {
     try {
       if (kind === "pose3d") {
         if (!detectorPath) return;
+        if (pose3dPose2dId && !pose2dPath) return;
         const res = await platform.extract.extractPose3D({
           runtimeDll,
+          modelId,
           modelPath,
+          detectorModelId: detectorId,
           detectorPath,
+          pose2dModelId: pose3dPose2dId,
+          pose2dPath,
           imagePath,
           maxEdge,
           epMode,
@@ -658,6 +668,7 @@ export default function PosePage({ active }: PosePageProps) {
           runtimeDll,
           modelId,
           modelPath,
+          detectorModelId: detectorPath ? detectorId : null,
           detectorPath,
           imagePath,
           maxEdge,
