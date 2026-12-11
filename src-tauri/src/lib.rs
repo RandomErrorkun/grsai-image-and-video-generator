@@ -5,6 +5,8 @@ mod image_proc;
 mod inference;
 mod models;
 mod native;
+mod onnx_patch;
+mod pose_formats;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

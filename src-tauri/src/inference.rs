@@ -11,11 +11,17 @@
 //! 5. **3D Pose 提取** (`extract_pose3d`)：支持 RTMW3D-X 133 点 3D 关键点并映射为 3D 人偶 15 点世界坐标。
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::Cursor,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
+};
+
+use crate::pose_formats::{
+    decode_rfdetr_persons, decode_sapiens2_heatmaps, is_cpu_only, is_rfdetr_detector,
+    is_sapiens2_pose, needs_dml_patch, RFDETR_NMS_IOU, RFDETR_PERSON_THRESHOLD, sapiens2_canvas_rect,
+    sapiens2_coco17, sapiens2_hand_to_openpose, sapiens2_person_rect, sapiens2_to_source,
 };
 
 use half::f16;
@@ -44,6 +50,14 @@ pub struct Keypoint2D {
     pub score: f32,
 }
 
+/// 姿势模型的原生点位表：`format` 为格式名，`keypoints` 为该格式的全部点位（原图坐标）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePose {
+    pub format: String,
+    pub keypoints: Vec<Keypoint2D>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedPerson2D {
@@ -53,6 +67,9 @@ pub struct DetectedPerson2D {
     pub left_hand: Vec<Keypoint2D>,
     pub right_hand: Vec<Keypoint2D>,
     pub face: Vec<Keypoint2D>,
+    /// 模型原生的全部点位；目前只有 Sapiens2 姿势提供，其余模型为空。
+    #[serde(default)]
+    pub native: Option<NativePose>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -342,6 +359,8 @@ struct EngineInner {
     loaded_dll: Option<PathBuf>,
     sessions: HashMap<(String, String, u32), CachedSession>,
     lru: VecDeque<(String, String, u32)>,
+    /// DirectML 上运行失败的模型路径：之后的加载一律改用 CPU 会话，直到会话被释放。
+    dml_broken: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -376,6 +395,7 @@ impl EngineInner {
         model_path: &Path,
         ep_mode: &str,
         gpu_device_id: u32,
+        dml_patch: bool,
     ) -> Result<&mut CachedSession, String> {
         if !model_path.is_file() {
             return Err(format!(
@@ -383,17 +403,18 @@ impl EngineInner {
                 model_path.display()
             ));
         }
-        let norm_ep = if ep_mode == "cpu" { "cpu" } else { "auto" };
+        let model_key = model_path.to_string_lossy().to_string();
+        let norm_ep = if ep_mode == "cpu" || self.dml_broken.contains(&model_key) {
+            "cpu"
+        } else {
+            "auto"
+        };
         let effective_dev = if norm_ep == "cpu" { 0 } else { gpu_device_id };
-        let key = (
-            model_path.to_string_lossy().to_string(),
-            norm_ep.to_string(),
-            effective_dev,
-        );
+        let key = (model_key, norm_ep.to_string(), effective_dev);
 
         if !self.sessions.contains_key(&key) {
             let env = self.ensure_env(runtime_dll_path)?;
-            let cached = build_session(&env, model_path, norm_ep, effective_dev)?;
+            let cached = build_session(&env, model_path, norm_ep, effective_dev, dml_patch)?;
             if self.lru.len() >= MAX_CACHED_SESSIONS {
                 if let Some(oldest) = self.lru.pop_front() {
                     self.sessions.remove(&oldest);
@@ -411,9 +432,19 @@ impl EngineInner {
             .ok_or_else(|| "Session cache error".to_string())
     }
 
+    /// 记下某模型在 DirectML 上运行失败并丢掉它的显卡会话；后续加载改走 CPU。
+    fn mark_dml_broken(&mut self, model_path: &Path) {
+        let model_key = model_path.to_string_lossy().to_string();
+        self.dml_broken.insert(model_key.clone());
+        self.sessions.retain(|k, _| k.0 != model_key);
+        self.lru.retain(|k| k.0 != model_key);
+    }
+
     fn clear_sessions(&mut self) {
         self.sessions.clear();
         self.lru.clear();
+        // 释放会话（例如用户换了计算设备）之后，给 DirectML 重新尝试的机会
+        self.dml_broken.clear();
     }
 }
 
@@ -426,28 +457,60 @@ fn gpu_display_label(device_id: u32) -> String {
     }
 }
 
+/// 读取模型文件并生成 DirectML 可加载的内存副本：摘掉 Reshape 的 allowzero（见 `onnx_patch`），
+/// 并把外部权重文件的相对位置改成绝对路径，这样从内存加载时也能找到权重。
+fn prepare_dml_model_bytes(model_path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(model_path)
+        .map_err(|e| format!("Failed to read ONNX model '{}': {e}", model_path.display()))?;
+    let (patched, _) = crate::onnx_patch::strip_reshape_allowzero(&bytes)?;
+    let base_dir = model_path.parent().unwrap_or(Path::new("."));
+    let (patched, _) = crate::onnx_patch::absolutize_external_data(&patched, base_dir)?;
+    Ok(patched)
+}
+
 fn build_session(
     env: &Environment,
     model_path: &Path,
     ep_mode: &str,
     gpu_device_id: u32,
+    dml_patch: bool,
 ) -> Result<CachedSession, String> {
     if ep_mode != "cpu" {
         // DirectML 要求关闭 memory_pattern 和 parallel_execution 以保证稳定；
         // 使用 GraphOptimizationLevel::All（= ORT_ENABLE_ALL = 99）兼容 ORT 1.17~1.24 全版本，
         // 避免 rc.15 中 Level3 映射为 ORT 1.23+ 才有的 ORT_ENABLE_LAYOUT 导致 1.22 报 graph_optimization_level is not valid。
-        let dml_attempt: ort::Result<Session> = (|| {
-            let builder = Session::builder(env)?
-                .with_optimization_level(GraphOptimizationLevel::All)
-                .unwrap_or_else(|e| e.recover());
-            builder
-                .with_memory_pattern(false)?
-                .with_parallel_execution(false)?
-                .with_execution_providers([ep::DirectML::default()
-                    .with_device_id(gpu_device_id as i32)
-                    .build()])?
-                .commit_from_file(model_path)
-        })();
+        // 需要补丁的模型从内存加载摘掉 allowzero 的副本，其余模型直接从文件加载。
+        let dml_attempt: Result<Session, String> = if dml_patch {
+            prepare_dml_model_bytes(model_path).and_then(|bytes| {
+                let built: ort::Result<Session> = (|| {
+                    let builder = Session::builder(env)?
+                        .with_optimization_level(GraphOptimizationLevel::All)
+                        .unwrap_or_else(|e| e.recover());
+                    builder
+                        .with_memory_pattern(false)?
+                        .with_parallel_execution(false)?
+                        .with_execution_providers([ep::DirectML::default()
+                            .with_device_id(gpu_device_id as i32)
+                            .build()])?
+                        .commit_from_memory(&bytes)
+                })();
+                built.map_err(|e| format!("{e}"))
+            })
+        } else {
+            let built: ort::Result<Session> = (|| {
+                let builder = Session::builder(env)?
+                    .with_optimization_level(GraphOptimizationLevel::All)
+                    .unwrap_or_else(|e| e.recover());
+                builder
+                    .with_memory_pattern(false)?
+                    .with_parallel_execution(false)?
+                    .with_execution_providers([ep::DirectML::default()
+                        .with_device_id(gpu_device_id as i32)
+                        .build()])?
+                    .commit_from_file(model_path)
+            })();
+            built.map_err(|e| format!("{e}"))
+        };
         if let Ok(session) = dml_attempt {
             return Ok(CachedSession {
                 session,
@@ -624,7 +687,7 @@ fn run_depth_pipeline(
             .inner
             .lock()
             .map_err(|_| "Inference engine lock poisoned".to_string())?;
-        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id)?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let provider = cached.provider.clone();
         let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
         (provider, outputs)
@@ -773,7 +836,7 @@ fn run_yolox_detector(
             .inner
             .lock()
             .map_err(|_| "Inference engine lock poisoned".to_string())?;
-        let cached = guard.get_or_load(runtime_dll, detector_path, ep_mode, gpu_device_id)?;
+        let cached = guard.get_or_load(runtime_dll, detector_path, ep_mode, gpu_device_id, false)?;
         let (in_h, in_w) = input_spatial_dims(&cached.session, 640, 640);
         let ratio = (in_w as f32 / orig_w.max(1) as f32).min(in_h as f32 / orig_h.max(1) as f32);
         let new_w = ((orig_w as f32 * ratio).round() as u32).clamp(1, in_w as u32);
@@ -888,6 +951,313 @@ fn run_yolox_detector(
         fallback,
         degenerate,
     })
+}
+
+// ======================= DirectML 失败回退 + 预处理 =======================
+
+/// 在缓存的会话上跑一次推理；DirectML 运行失败（显存不足、算子不兼容等）时把该模型改记为 CPU 并重跑。
+/// 返回 (输出, 实际使用的提供程序)。
+#[allow(clippy::too_many_arguments)]
+fn run_with_cpu_fallback(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    model_path: &Path,
+    ep_mode: &str,
+    gpu_device_id: u32,
+    dml_patch: bool,
+    input: Array4<f32>,
+) -> Result<(Vec<(Vec<usize>, Vec<f32>)>, String), String> {
+    let retry_input = if ep_mode == "cpu" { None } else { Some(input.clone()) };
+    let first = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, dml_patch)?;
+        let provider = cached.provider.clone();
+        (run_nchw_single_input(&mut cached.session, input), provider)
+    };
+    let (outputs, provider) = first;
+    if provider != "CPU" {
+        if let Err(_message) = outputs {
+            // 显卡会话整条丢掉后换 CPU 会话重跑；失败原因不再上抛，由提供程序名称如实反映回退
+            let input = retry_input.ok_or("GPU retry input missing")?;
+            {
+                let mut guard = state
+                    .inner
+                    .lock()
+                    .map_err(|_| "Inference engine lock poisoned".to_string())?;
+                guard.mark_dml_broken(model_path);
+            }
+            let mut guard = state
+                .inner
+                .lock()
+                .map_err(|_| "Inference engine lock poisoned".to_string())?;
+            let cached = guard.get_or_load(runtime_dll, model_path, "cpu", 0, false)?;
+            let outputs = run_nchw_single_input(&mut cached.session, input)?;
+            return Ok((outputs, "CPU (GPU run failed)".to_string()));
+        }
+    }
+    let outputs = outputs?;
+    Ok((outputs, provider))
+}
+
+/// RGB 直接压方图缩放并做 ImageNet 归一化（RF-DETR 预处理）。
+fn squash_rgb_imagenet(rgb: &RgbImage, out_w: u32, out_h: u32) -> Array4<f32> {
+    const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+    const STD: [f32; 3] = [0.229, 0.224, 0.225];
+    let resized = image::imageops::resize(rgb, out_w, out_h, image::imageops::FilterType::Triangle);
+    let mut tensor = Array4::<f32>::zeros((1, 3, out_h as usize, out_w as usize));
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let px = resized.get_pixel(x, y);
+            for c in 0..3 {
+                tensor[[0, c, y as usize, x as usize]] = (f32::from(px[c]) / 255.0 - MEAN[c]) / STD[c];
+            }
+        }
+    }
+    tensor
+}
+
+/// 把原图中的矩形 [left, top, w, h] 双线性重采样到 `out_w` x `out_h`，出界部分按黑色处理后再归一化。
+/// `bgr` 为真时通道序为 BGR（Sapiens2 系列的口径）。
+fn resample_rect_tensor(
+    rgb: &RgbImage,
+    rect: [f32; 4],
+    out_w: usize,
+    out_h: usize,
+    mean: [f32; 3],
+    std: [f32; 3],
+    bgr: bool,
+) -> Array4<f32> {
+    let (img_w, img_h) = (rgb.width() as usize, rgb.height() as usize);
+    let raw = rgb.as_raw();
+    let stride = img_w * 3;
+    // 横竖两个方向的可分离插值表：(源下标 i0, 源下标 i1, 权重, 是否落在图内)
+    let axis = |count: usize, origin: f32, extent: f32, limit: usize| -> Vec<(usize, usize, f32, bool)> {
+        (0..count)
+            .map(|i| {
+                let s = origin + ((i as f32 + 0.5) * extent) / count as f32 - 0.5;
+                let inside = s >= 0.0 && s <= (limit - 1) as f32;
+                let s = s.clamp(0.0, (limit - 1) as f32);
+                let i0 = s.floor() as usize;
+                (i0, (i0 + 1).min(limit - 1), s - i0 as f32, inside)
+            })
+            .collect()
+    };
+    let xs = axis(out_w, rect[0], rect[2], img_w);
+    let ys = axis(out_h, rect[1], rect[3], img_h);
+
+    let mut tensor = Array4::<f32>::zeros((1, 3, out_h, out_w));
+    for (y, &(y0, y1, fy, row_inside)) in ys.iter().enumerate() {
+        let (row0, row1) = (&raw[y0 * stride..(y0 + 1) * stride], &raw[y1 * stride..(y1 + 1) * stride]);
+        for (x, &(x0, x1, fx, inside)) in xs.iter().enumerate() {
+            for c in 0..3 {
+                let value = if inside && row_inside {
+                    let ch = if bgr { 2 - c } else { c };
+                    let top = f32::from(row0[x0 * 3 + ch]) * (1.0 - fx) + f32::from(row0[x1 * 3 + ch]) * fx;
+                    let bottom =
+                        f32::from(row1[x0 * 3 + ch]) * (1.0 - fx) + f32::from(row1[x1 * 3 + ch]) * fx;
+                    top * (1.0 - fy) + bottom * fy
+                } else {
+                    0.0
+                };
+                tensor[[0, c, y, x]] = (value - mean[c]) / std[c];
+            }
+        }
+    }
+    tensor
+}
+
+// ======================= RF-DETR 人体检测 =======================
+
+/// RF-DETR 人体检测：输入尺寸从会话读取，person 取 1 号类，阈值与去重见 `pose_formats`。
+fn run_rfdetr_detector(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    detector_path: &Path,
+    rgb: &RgbImage,
+    ep_mode: &str,
+    gpu_device_id: u32,
+) -> Result<DetectorOutput, String> {
+    let (orig_w, orig_h) = (rgb.width() as f32, rgb.height() as f32);
+    // 各型号的输入边长不同（512~880），一律从会话读取
+    let (in_h, in_w) = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let cached = guard.get_or_load(runtime_dll, detector_path, ep_mode, gpu_device_id, false)?;
+        input_spatial_dims(&cached.session, 512, 512)
+    };
+    let tensor = squash_rgb_imagenet(rgb, in_w as u32, in_h as u32);
+    let (outputs, _) = run_with_cpu_fallback(
+        state,
+        runtime_dll,
+        detector_path,
+        ep_mode,
+        gpu_device_id,
+        false,
+        tensor,
+    )?;
+    if outputs.len() < 2 {
+        return Err(format!(
+            "RF-DETR expected 2 outputs (pred_boxes, pred_logits), got {}",
+            outputs.len()
+        ));
+    }
+    // 输出按位置给出：[1, 300, 4] 是框，[1, 300, 91] 是 logits；用末维大小区分，不依赖输出名
+    let (box_idx, logit_idx) = if outputs[0].0.last() == Some(&4) && outputs[1].0.last() != Some(&4) {
+        (0, 1)
+    } else if outputs[1].0.last() == Some(&4) && outputs[0].0.last() != Some(&4) {
+        (1, 0)
+    } else {
+        return Err(format!(
+            "Unexpected RF-DETR output shapes: {:?}, {:?}",
+            outputs[0].0, outputs[1].0
+        ));
+    };
+    let persons = decode_rfdetr_persons(
+        &outputs[box_idx].1,
+        &outputs[logit_idx].0,
+        &outputs[logit_idx].1,
+        orig_w,
+        orig_h,
+        RFDETR_PERSON_THRESHOLD,
+    )?;
+    let boxes: Vec<DetBox> = persons
+        .into_iter()
+        .filter(|(_, b)| b[2] - b[0] >= 8.0 && b[3] - b[1] >= 8.0)
+        .map(|(score, [x1, y1, x2, y2])| DetBox {
+            x1,
+            y1,
+            x2,
+            y2,
+            score,
+        })
+        .collect();
+    let mut kept = nms(boxes, RFDETR_NMS_IOU);
+    // 与 YOLOX 一致：按面积从大到小，最突出的人物排在前面
+    kept.sort_by(|a, b| {
+        let area_a = (a.x2 - a.x1) * (a.y2 - a.y1);
+        let area_b = (b.x2 - b.x1) * (b.y2 - b.y1);
+        area_b.total_cmp(&area_a)
+    });
+    let fallback = kept.is_empty();
+    if fallback {
+        kept.push(DetBox {
+            x1: 0.0,
+            y1: 0.0,
+            x2: orig_w,
+            y2: orig_h,
+            score: 0.5,
+        });
+    }
+    Ok(DetectorOutput {
+        boxes: kept,
+        fallback,
+        degenerate: false,
+    })
+}
+
+/// 按检测器 ID 分流到 RF-DETR 或 YOLOX。
+#[allow(clippy::too_many_arguments)]
+fn run_person_detector(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    detector_id: &str,
+    detector_path: &Path,
+    rgb: &RgbImage,
+    ep_mode: &str,
+    gpu_device_id: u32,
+) -> Result<DetectorOutput, String> {
+    if is_rfdetr_detector(detector_id) {
+        run_rfdetr_detector(state, runtime_dll, detector_path, rgb, ep_mode, gpu_device_id)
+    } else {
+        run_yolox_detector(state, runtime_dll, detector_path, rgb, ep_mode, gpu_device_id)
+    }
+}
+
+// ======================= Sapiens2 姿势 =======================
+
+/// Sapiens2 姿势（自顶向下的单人热图模型）：逐个检测框裁剪推理；检测器零命中时按整图兜底。
+/// 同时产出原生 308 点与换算好的 OpenPose 字段。
+#[allow(clippy::too_many_arguments)]
+fn run_sapiens2_pose(
+    state: &InferenceState,
+    runtime_dll: &Path,
+    model_path: &Path,
+    model_id: &str,
+    boxes: &[DetBox],
+    fallback_whole_image: bool,
+    rgb: &RgbImage,
+    ep_mode: &str,
+    gpu_device_id: u32,
+) -> Result<(Vec<DetectedPerson2D>, String), String> {
+    // int8 量化版只适合 CPU
+    let ep_mode = if is_cpu_only(model_id) { "cpu" } else { ep_mode };
+    let (in_h, in_w) = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, needs_dml_patch(model_id))?;
+        input_spatial_dims(&cached.session, 1024, 768)
+    };
+    // 输入为 BGR、0~255 像素值直接减均值除标准差
+    const MEAN: [f32; 3] = [123.675, 116.28, 103.53];
+    const STD: [f32; 3] = [58.395, 57.12, 57.375];
+    let rects: Vec<[f32; 4]> = if fallback_whole_image {
+        vec![sapiens2_canvas_rect(rgb.width(), rgb.height(), in_w, in_h)]
+    } else {
+        boxes
+            .iter()
+            .map(|b| sapiens2_person_rect([b.x1, b.y1, b.x2, b.y2], in_w, in_h))
+            .collect()
+    };
+
+    let mut people = Vec::with_capacity(rects.len());
+    let mut provider = String::from("CPU");
+    for (index, rect) in rects.iter().enumerate() {
+        let tensor = resample_rect_tensor(rgb, *rect, in_w, in_h, MEAN, STD, true);
+        let (outputs, used) = run_with_cpu_fallback(
+            state,
+            runtime_dll,
+            model_path,
+            ep_mode,
+            gpu_device_id,
+            needs_dml_patch(model_id),
+            tensor,
+        )?;
+        provider = used;
+        let (shape, data) = outputs
+            .first()
+            .ok_or("Sapiens2 returned no heatmap output")?;
+        let native: Vec<Keypoint2D> = decode_sapiens2_heatmaps(shape, data, in_w, in_h)?
+            .iter()
+            .map(|pt| sapiens2_to_source(pt, *rect, in_w, in_h))
+            .collect();
+        let body = coco17_to_openpose18(&sapiens2_coco17(&native)?);
+        people.push(DetectedPerson2D {
+            bbox: boxes.get(index).map(|b| [b.x1, b.y1, b.x2, b.y2]).unwrap_or([
+                0.0,
+                0.0,
+                rgb.width() as f32,
+                rgb.height() as f32,
+            ]),
+            score: boxes.get(index).map_or(0.5, |b| b.score),
+            body,
+            // 原生手序是「指尖在前、手腕在末位」，这里换成 OpenPose 手序；两套脸部点没有对应关系，留空
+            left_hand: sapiens2_hand_to_openpose(&native, 42),
+            right_hand: sapiens2_hand_to_openpose(&native, 21),
+            face: Vec::new(),
+            native: Some(NativePose {
+                format: "sapiens2".to_string(),
+                keypoints: native,
+            }),
+        });
+    }
+    Ok((people, provider))
 }
 
 /// 将单个人体框按 1.25 倍扩展并保持 `target_w : target_h` 纵横比做双线性采样裁剪，
@@ -1005,6 +1375,7 @@ fn run_pose2d_pipeline(
     runtime_dll: &Path,
     model_id: &str,
     model_path: &Path,
+    detector_id: Option<&str>,
     detector_path: Option<&Path>,
     image_path: &Path,
     data_dir: &Path,
@@ -1033,10 +1404,38 @@ fn run_pose2d_pipeline(
         );
     }
 
-    // DWPose 两阶段：YOLOX 检测 + dw-ll_ucoco_384 SimCC 133 点
+    // 顶向下模型共用一个人体检测器，按检测器 ID 分流
+    let det_id = detector_id.unwrap_or("");
     let det_path = detector_path
-        .ok_or_else(|| "DWPose requires the shared person detector (yolox_s/l).".to_string())?;
-    let detection = run_yolox_detector(state, runtime_dll, det_path, &rgb, ep_mode, gpu_device_id)?;
+        .ok_or_else(|| "This pose model requires a shared person detector.".to_string())?;
+
+    if is_sapiens2_pose(model_id) {
+        let detection = run_person_detector(state, runtime_dll, det_id, det_path, &rgb, ep_mode, gpu_device_id)?;
+        let (people, provider) = run_sapiens2_pose(
+            state,
+            runtime_dll,
+            model_path,
+            model_id,
+            &detection.boxes,
+            detection.fallback,
+            &rgb,
+            ep_mode,
+            gpu_device_id,
+        )?;
+        return Ok(Pose2DExtractResult {
+            width: orig_w,
+            height: orig_h,
+            people,
+            provider,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+            resized_input,
+            detector_fallback: detection.fallback,
+            detector_degenerate: detection.degenerate,
+        });
+    }
+
+    // DWPose 两阶段：人体检测 + dw-ll_ucoco_384 SimCC 133 点
+    let detection = run_person_detector(state, runtime_dll, det_id, det_path, &rgb, ep_mode, gpu_device_id)?;
 
     let mut people = Vec::with_capacity(detection.boxes.len());
     let mut final_provider = "CPU".to_string();
@@ -1047,7 +1446,7 @@ fn run_pose2d_pipeline(
                 .inner
                 .lock()
                 .map_err(|_| "Inference engine lock poisoned".to_string())?;
-            let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id)?;
+            let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
             let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
             let (tensor, rect) = crop_person_for_simcc(&rgb, bbox, tw, th);
             let provider = cached.provider.clone();
@@ -1107,6 +1506,7 @@ fn run_pose2d_pipeline(
             left_hand,
             right_hand,
             face,
+            native: None,
         });
     }
 
@@ -1155,7 +1555,7 @@ fn run_yolo11_pose(
             .inner
             .lock()
             .map_err(|_| "Inference engine lock poisoned".to_string())?;
-        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id)?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         input_spatial_dims(&cached.session, 640, 640)
     };
     let (ratio, new_w, new_h, pad_x, pad_y) = yolo11_letterbox(orig_w, orig_h, in_w, in_h);
@@ -1176,7 +1576,7 @@ fn run_yolo11_pose(
             .inner
             .lock()
             .map_err(|_| "Inference engine lock poisoned".to_string())?;
-        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id)?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let provider = cached.provider.clone();
         let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
         (provider, outputs)
@@ -1262,6 +1662,7 @@ fn run_yolo11_pose(
             left_hand: Vec::new(),
             right_hand: Vec::new(),
             face: Vec::new(),
+            native: None,
         })
         .collect();
 
@@ -1385,7 +1786,7 @@ fn run_pose3d_pipeline(
                 .inner
                 .lock()
                 .map_err(|_| "Inference engine lock poisoned".to_string())?;
-            let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id)?;
+            let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
             let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
             let (tensor, rect) = crop_person_for_simcc(&rgb, bbox, tw, th);
             let provider = cached.provider.clone();
@@ -1565,6 +1966,7 @@ pub async fn extract_pose2d(
     runtime_dll: String,
     model_id: String,
     model_path: String,
+    detector_model_id: Option<String>,
     detector_path: Option<String>,
     image_path: String,
     data_dir: String,
@@ -1583,6 +1985,7 @@ pub async fn extract_pose2d(
             Path::new(&runtime_dll),
             &model_id,
             Path::new(&model_path),
+            detector_model_id.as_deref(),
             detector_path.as_deref().map(Path::new),
             Path::new(&image_path),
             Path::new(&data_dir),
@@ -1806,14 +2209,23 @@ mod tests {
         let det_model = models_dir.join("detectors").join("yolox_s.onnx");
         let dw_model = models_dir.join("pose2d").join("dw-ll_ucoco_384.onnx");
         if det_model.is_file() && dw_model.is_file() {
-            let res = run_pose2d_pipeline(&state, &dll, "dwpose-ll-384", &dw_model, Some(&det_model), &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
+            let res = run_pose2d_pipeline(&state, &dll, "dwpose-ll-384", &dw_model, Some("yolox-s"), Some(&det_model), &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
             println!("DWPose smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
         }
         let yolo11 = models_dir.join("pose2d").join("yolo11s-pose.onnx");
         if yolo11.is_file() {
             // 该导出的输入是 480×640 而非正方形，尺寸必须取自模型本身
-            let res = run_pose2d_pipeline(&state, &dll, "yolo11s-pose", &yolo11, None, &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
+            let res = run_pose2d_pipeline(&state, &dll, "yolo11s-pose", &yolo11, None, None, &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
             println!("YOLO11-Pose smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
+        }
+        let rf_small = models_dir.join("detectors").join("rf-detr-small.onnx");
+        let sapiens = models_dir.join("pose2d").join("pose_0.4b_fp32.onnx");
+        if rf_small.is_file() && sapiens.is_file() {
+            // 新检测器 + 新姿势模型：DirectML 会话加载摘掉 allowzero 的内存副本，外部权重按绝对路径解析
+            let res = run_pose2d_pipeline(&state, &dll, "sapiens2-pose-0.4b", &sapiens, Some("rf-detr-small"), Some(&rf_small), &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
+            let native_len = res.people[0].native.as_ref().map_or(0, |n| n.keypoints.len());
+            println!("Sapiens2 + RF-DETR smoke ok: provider={}, {}ms, people={}, native={native_len}", res.provider, res.elapsed_ms, res.people.len());
+            assert_eq!(native_len, 308);
         }
         let rtmw3d = models_dir.join("pose3d").join("rtmw3d-x-384x288.onnx");
         if det_model.is_file() && rtmw3d.is_file() {
