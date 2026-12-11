@@ -15,6 +15,7 @@ import {
   nextAvailableCharacterLabel,
   type CharacterColorSpec,
 } from "../core/posePalettes";
+import type { PoseAssignPlan } from "../core/poseAssign";
 import type { ProjectedPoseCharacter } from "../core/posePrompt";
 import {
   body18ToLiftPoints,
@@ -473,6 +474,38 @@ export class PoseEngine {
     return true;
   }
 
+  /**
+   * 把全部人偶重置为初始状态：只保留 1 个默认人偶（A 号、默认体型与站位、空姿势）。
+   * 供「清空人偶后按图重建」使用；人偶增删不在撤销栈里，调用方必须先让用户确认。
+   */
+  resetCharacters(labelDefaults: PoseLabelStyle): void {
+    if (!this.ready) return;
+    for (const char of this.characters) {
+      this.viewer.removePassiveCharacter(char.id);
+    }
+    // 沿用递增的 id 序号，保证视口里不会撞上刚被移除的旧编号
+    this.characters = [
+      {
+        id: `char-${this.nextCharSeq++}`,
+        label: "A",
+        labelStyle: { ...labelDefaults },
+        color: autoAssignCharacterColor([], 0),
+        mesh: { ...DEFAULT_POSE_MESH },
+        proportions: { ...DEFAULT_POSE_PROPORTIONS },
+        transform: { ...DEFAULT_POSE_TRANSFORM },
+        grips: { l: 0, r: 0 },
+        pose: null,
+        openpose: null,
+      },
+    ];
+    this.activeIndex = 0;
+    this.selectedBoneName = null;
+    this.loadActiveModel(null);
+    this.callbacks.onBoneSelected(null);
+    this.callbacks.onStateChange();
+    this.callbacks.onPreviewInvalidated();
+  }
+
   setActiveColor(color: CharacterColorSpec): void {
     const active = this.activeCharacter();
     active.color = { ...color };
@@ -779,20 +812,23 @@ export class PoseEngine {
   }
 
   /**
-   * 消费来自「提取」Tab 的跨页姿势导入：
-   * - 每个人物按 `payload.targets[i]` 指定的目标人偶应用：数字为角色索引（不足时自动新建直至该索引），`"new"` 总是追加一个新人偶；
-   * - 未提供 targets 时退化为只把第 1 人应用到角色 A；
+   * 消费来自「提取」Tab 或原地提取的姿势导入，按指派方案逐个套用：
+   * - `plan.targets[i]` 与姿势逐项对应：数字为角色索引（不足时自动新建直至该索引），`"new"` 总是追加一个新人偶，
+   *   `"skip"` 表示该姿势不应用；
+   * - `plan.resetAll` 为 true 时先把全部人偶重置为初始状态再套用；
    * - 角色达到 MAX_POSE_CHARACTERS 上限时其余姿势被跳过。
    * 完成后切回第一个被应用的角色，返回实际成功应用的姿势个数。
    */
-  applyExtractedPoses(payload: ExtractToPosePayload, labelDefaults: PoseLabelStyle): number {
+  applyExtractedPoses(payload: ExtractToPosePayload, plan: PoseAssignPlan, labelDefaults: PoseLabelStyle): number {
     if (!this.ready || payload.people.length === 0) return 0;
-    const targets: ReadonlyArray<number | "new"> = payload.targets ?? [0];
+    if (plan.resetAll) this.resetCharacters(labelDefaults);
+    const targets = plan.targets;
     let applied = 0;
     let firstApplied = -1;
 
     for (let i = 0; i < payload.people.length && i < targets.length; i += 1) {
       const target = targets[i];
+      if (target === "skip") continue;
       let index: number;
       if (target === "new") {
         if (!this.addCharacter(labelDefaults, false)) break;

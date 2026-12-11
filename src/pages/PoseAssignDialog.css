@@ -1,0 +1,98 @@
+.pose-assign__surface {
+  width: min(720px, 92vw);
+  max-width: 720px;
+}
+
+.pose-assign {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pose-assign__summary {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pose-assign__preview-wrap {
+  display: flex;
+  justify-content: center;
+  max-height: 240px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #000000;
+}
+
+.pose-assign__preview {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.pose-assign__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.pose-assign__row {
+  display: grid;
+  grid-template-columns: 40px 52px 14px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.pose-assign__badge {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pose-assign__score {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pose-assign__dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 30%, transparent);
+}
+
+.pose-assign__select {
+  width: 100%;
+  min-width: 0;
+}
+
+.pose-assign__presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pose-assign__preset-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pose-assign__hint,
+.pose-assign__warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.pose-assign__warn {
+  color: var(--text-primary);
+  font-weight: 600;
+}

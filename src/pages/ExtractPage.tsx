@@ -23,9 +23,8 @@ import ImageDropArea from "../components/ImageDropArea";
 import type { ImageDropAreaHandle } from "../components/dropAreaTypes";
 import { notice, noticeDetectorIssue } from "../components/Notice";
 import { SegmentedHeader } from "../components/SegmentedHeader";
-import { FluentSelect } from "../components/FluentSelect";
-import { MAX_POSE_CHARACTERS } from "../core/posePalettes";
 import { DEFAULT_CONFIG } from "../core/config";
+import type { PoseAssignTarget } from "../core/poseAssign";
 import {
   DEFAULT_OPENPOSE_RENDER_OPTIONS,
   type DepthExtractResult,
@@ -196,32 +195,7 @@ export default function ExtractPage() {
   const [renderOpts, setRenderOpts] = useState<OpenPoseRenderOptions>({ ...DEFAULT_OPENPOSE_RENDER_OPTIONS });
   const [showBadges, setShowBadges] = useState(false);
   const [selectedPeople, setSelectedPeople] = useState<number[]>([]);
-  // 每个人物手动指定的目标人偶："0".."25" = 角色 A..Z，"new" = 新建人偶，"skip" = 不应用；未设置时按勾选顺序依次分配 A、B、C...
-  const [targetOverrides, setTargetOverrides] = useState<Record<number, string>>({});
-
-  /** 当前勾选（留空即全选）的人物序号。 */
-  const chosenIndices = (count: number): number[] =>
-    Array.from({ length: count }, (_v, i) => i).filter((i) => selectedPeople.length === 0 || selectedPeople.includes(i));
-
-  /** 某人物的有效目标：手动覆盖优先，否则按在勾选列表中的排序依次分配。 */
-  const effectiveTarget = (personIndex: number, count: number): string => {
-    const override = targetOverrides[personIndex];
-    if (override !== undefined) return override;
-    const rank = chosenIndices(count).indexOf(personIndex);
-    return rank >= 0 ? String(Math.min(rank, MAX_POSE_CHARACTERS - 1)) : "skip";
-  };
-
-  const targetOptions = useMemo(
-    () => [
-      ...Array.from({ length: MAX_POSE_CHARACTERS }, (_v, i) => ({
-        value: String(i),
-        label: t("extract.target_char", { name: String.fromCharCode(65 + i) }),
-      })),
-      { value: "new", label: t("extract.target_new") },
-      { value: "skip", label: t("extract.target_skip") },
-    ],
-    [t],
-  );
+  // 姿势落到哪个人偶不在这里决定：「应用到 3D 姿势」会带着勾选结果打开姿势工坊的指派对话框
 
   const activePosePeople: readonly DetectedPerson2D[] = useMemo(() => {
     if (previewTab === "pose3d" && pose3dResult) return pose3dResult.people;
@@ -244,7 +218,6 @@ export default function ExtractPage() {
         setPose2dResult(null);
         setPose3dResult(null);
         setSelectedPeople([]);
-        setTargetOverrides({});
         setPreviewTab("source");
       }
       return next;
@@ -366,7 +339,6 @@ export default function ExtractPage() {
       });
       setPose2dResult(res);
       setSelectedPeople([]);
-      setTargetOverrides({});
       setLastMeta({ provider: res.provider, elapsedMs: res.elapsedMs });
       setPreviewTab("pose2d");
       if (saveExtractToInput && res.width > 0 && res.height > 0) {
@@ -411,7 +383,6 @@ export default function ExtractPage() {
       });
       setPose3dResult(res);
       setSelectedPeople([]);
-      setTargetOverrides({});
       setLastMeta({ provider: res.provider, elapsedMs: res.elapsedMs });
       setPreviewTab("pose3d");
       if (saveExtractToInput && res.width > 0 && res.height > 0) {
@@ -571,39 +542,34 @@ export default function ExtractPage() {
   };
 
   const applyPoseTo3DStudio = () => {
+    const has3d = Boolean(pose3dResult && pose3dResult.people.length > 0);
+    const has2d = Boolean(pose2dResult && pose2dResult.people.length > 0);
     // 优先使用当前所在的 2D/3D 视图结果；停在原图/深度图时优先 3D，其次 2D
-    const kind: "pose3d" | "pose2d" | null =
-      previewTab === "pose3d" && pose3dResult && pose3dResult.people.length > 0
-        ? "pose3d"
-        : previewTab === "pose2d" && pose2dResult && pose2dResult.people.length > 0
-          ? "pose2d"
-          : pose3dResult && pose3dResult.people.length > 0
-            ? "pose3d"
-            : pose2dResult && pose2dResult.people.length > 0
-              ? "pose2d"
-              : null;
-    if (!kind) {
+    const usePose2d = has2d && (previewTab === "pose2d" || !has3d);
+    const source = usePose2d ? pose2dResult : pose3dResult;
+    if (!source || source.people.length === 0) {
       notice("warning", t("common.warning"), t("extract.no_pose_to_apply"));
       return;
     }
-    const all = kind === "pose3d" ? pose3dResult!.people : pose2dResult!.people;
-    const keptIndices: number[] = [];
-    const targets: Array<number | "new"> = [];
-    for (let i = 0; i < all.length; i += 1) {
-      const raw = effectiveTarget(i, all.length);
-      if (raw === "skip") continue;
-      keptIndices.push(i);
-      targets.push(raw === "new" ? "new" : Number(raw));
-    }
-    if (keptIndices.length === 0) {
-      notice("warning", t("common.warning"), t("extract.no_person_selected"));
+    // 全部人物原样带过去（编号与预览一致），勾选结果作为指派对话框的初始目标：勾选的依次套用，未勾选的不应用
+    let rank = 0;
+    const targets: PoseAssignTarget[] = source.people.map((_person, i) => {
+      const selected = selectedPeople.length === 0 || selectedPeople.includes(i);
+      return selected ? rank++ : "skip";
+    });
+    const preview = {
+      targets,
+      label: sourcePath ? platform.paths.basename(sourcePath) : "Extract",
+      sourceImagePath: sourcePath,
+      width: source.width,
+      height: source.height,
+    };
+    if (usePose2d && pose2dResult) {
+      sendExtractToPose({ kind: "pose2d", people: pose2dResult.people, ...preview });
       return;
     }
-    const label = sourcePath ? platform.paths.basename(sourcePath) : kind === "pose3d" ? "3D Extract" : "2D Extract";
-    if (kind === "pose3d") {
-      sendExtractToPose({ kind, people: keptIndices.map((i) => pose3dResult!.people[i]), targets, label });
-    } else {
-      sendExtractToPose({ kind, people: keptIndices.map((i) => pose2dResult!.people[i]), targets, label });
+    if (pose3dResult) {
+      sendExtractToPose({ kind: "pose3d", people: pose3dResult.people, ...preview });
     }
   };
 
@@ -773,41 +739,22 @@ export default function ExtractPage() {
                   />
                 </div>
 
-                {activePosePeople.length > 0 ? (
+                {activePosePeople.length > 1 ? (
                   <div className="extract-people">
                     <span className="extract-people__label">
                       {t("extract.people_found", { count: activePosePeople.length })}
                     </span>
-                    {activePosePeople.length > 1 ? (
-                      <div className="extract-people__chips">
-                        {activePosePeople.map((_person, idx) => (
-                          <Checkbox
-                            key={idx}
-                            size="medium"
-                            label={`#${idx + 1}`}
-                            checked={selectedPeople.length === 0 || selectedPeople.includes(idx)}
-                            onChange={() => togglePerson(idx)}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                    <span className="extract-people__label">{t("extract.assign_title")}</span>
-                    <div className="extract-assign">
+                    <div className="extract-people__chips">
                       {activePosePeople.map((_person, idx) => (
-                        <div key={idx} className="extract-assign__row">
-                          <span className="extract-assign__who">{`#${idx + 1}`}</span>
-                          <FluentSelect
-                            className="extract-assign__select"
-                            size="small"
-                            value={effectiveTarget(idx, activePosePeople.length)}
-                            options={targetOptions}
-                            ariaLabel={t("extract.assign_title")}
-                            onChange={(value) => setTargetOverrides((prev) => ({ ...prev, [idx]: value }))}
-                          />
-                        </div>
+                        <Checkbox
+                          key={idx}
+                          size="medium"
+                          label={`#${idx + 1}`}
+                          checked={selectedPeople.length === 0 || selectedPeople.includes(idx)}
+                          onChange={() => togglePerson(idx)}
+                        />
                       ))}
                     </div>
-                    <span className="extract-assign__hint">{t("extract.assign_hint")}</span>
                   </div>
                 ) : null}
               </div>

@@ -2,6 +2,7 @@
  * 3D 姿势工坊 / 提取工坊与各页面之间的跨页事件总线。
  */
 import type { DetectedPerson2D, DetectedPerson3D } from "../core/extractTypes";
+import type { PoseAssignTarget } from "../core/poseAssign";
 import type { PageKey } from "../app/navigation";
 
 export type PoseTransferTarget = "generator" | "video" | "comic";
@@ -14,23 +15,31 @@ export interface PoseTransferPayload {
   promptBlock?: string;
 }
 
+/** 姿势工坊指派对话框需要的预览信息：原图路径与尺寸。 */
+export interface ExtractToPosePreview {
+  label?: string;
+  /** 原图本地路径，供指派对话框绘制带编号的骨架预览。 */
+  sourceImagePath?: string | null;
+  /** 原图尺寸（像素），与 people 的坐标同系。 */
+  width?: number;
+  height?: number;
+}
+
 export type ExtractToPosePayload =
   | {
       kind: "pose3d";
       people: DetectedPerson3D[];
       /**
-       * 与 people 逐项对应的目标人偶：非负整数为角色索引（A=0），不存在时自动新建；"new" 表示总是追加一个新人偶。
-       * 省略时退化为「只应用第 1 人到角色 A」。
+       * 打开指派对话框时的初始目标（与 people 逐项对应）：沿用提取页的勾选结果，省略时默认依次套用（A、B、C...）。
+       * 真正执行时以对话框确认后的 PoseAssignPlan 为准。
        */
-      targets?: ReadonlyArray<number | "new">;
-      label?: string;
-    }
+      targets?: ReadonlyArray<PoseAssignTarget>;
+    } & ExtractToPosePreview
   | {
       kind: "pose2d";
       people: DetectedPerson2D[];
-      targets?: ReadonlyArray<number | "new">;
-      label?: string;
-    };
+      targets?: ReadonlyArray<PoseAssignTarget>;
+    } & ExtractToPosePreview;
 
 export type SettingsSubSection = "comic_chat" | "image_resize" | "proxy" | "local_models";
 

@@ -108,6 +108,8 @@ import {
   type PoseTransferTarget,
 } from "../state/poseTransfer";
 import { openFullscreenPreview, openInlinePreview } from "../state/preview";
+import type { PoseAssignPlan } from "../core/poseAssign";
+import { PoseAssignDialog } from "./PoseAssignDialog";
 import "./PosePage.css";
 
 type LeftTab = "common" | "library";
@@ -337,6 +339,10 @@ export default function PosePage({ active }: PosePageProps) {
   const [sending, setSending] = useState(false);
   const [extractingQuick, setExtractingQuick] = useState<"pose2d" | "pose3d" | null>(null);
   const pendingExtractRef = useRef<ExtractToPosePayload | null>(null);
+  // 待指派的姿势：非空时打开「姿势指派」对话框，由用户决定每个姿势落到哪个人偶；seq 变化让对话框按新数据重新挂载
+  const [assignRequest, setAssignRequest] = useState<{ seq: number; payload: ExtractToPosePayload } | null>(null);
+  const openAssignDialog = (payload: ExtractToPosePayload) =>
+    setAssignRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, payload }));
   const [, setTick] = useState(0);
   const [selectedBone, setSelectedBone] = useState<string | null>(null);
 
@@ -522,14 +528,10 @@ export default function PosePage({ active }: PosePageProps) {
         if (disposed) return;
         setLoading(false);
         setLoadError(null);
-        // 若用户在 PosePage 尚未初始化前就从提取页点了「应用到 3D 姿势」，在这里立即消费
+        // 若用户在 PosePage 尚未初始化前就从提取页点了「应用到 3D 姿势」，初始化完成后打开指派对话框
         if (pendingExtractRef.current) {
-          const queued = pendingExtractRef.current;
+          openAssignDialog(pendingExtractRef.current);
           pendingExtractRef.current = null;
-          const applied = engine.applyExtractedPoses(queued, poseCfgRef.current.labelDefaults);
-          if (applied > 0) {
-            notice("success", t("common.success"), t("pose.extract_applied", { count: applied }));
-          }
         }
         await refreshPosesLibrary();
       } catch (error) {
@@ -549,7 +551,7 @@ export default function PosePage({ active }: PosePageProps) {
     };
   }, []);
 
-  // 订阅来自「提取」Tab 的 3D / 2D 姿势跨页导入
+  // 订阅来自「提取」Tab 的 3D / 2D 姿势跨页导入：不直接套用，交给指派对话框决定各自的目标人偶
   useEffect(
     () =>
       subscribeExtractToPose((payload) => {
@@ -558,14 +560,9 @@ export default function PosePage({ active }: PosePageProps) {
           pendingExtractRef.current = payload;
           return;
         }
-        const applied = engine.applyExtractedPoses(payload, poseCfgRef.current.labelDefaults);
-        if (applied > 0) {
-          notice("success", t("common.success"), t("pose.extract_applied", { count: applied }));
-        } else {
-          notice("warning", t("common.warning"), t("pose.extract_no_person"));
-        }
+        setAssignRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, payload }));
       }),
-    [t],
+    [],
   );
 
   // Pose Tab 原地快捷从照片提取 3D / 2D 姿势并直接套用到当前选中人偶
@@ -642,11 +639,20 @@ export default function PosePage({ active }: PosePageProps) {
           return;
         }
         noticeDetectorIssue(res, t);
+        if (res.people.length > 1) {
+          // 多人时不擅自只套第 1 人：交给指派对话框决定每个姿势落到哪个人偶
+          openAssignDialog({
+            kind: "pose3d",
+            people: res.people,
+            label: platform.paths.basename(imagePath),
+            sourceImagePath: imagePath,
+            width: res.width,
+            height: res.height,
+          });
+          return;
+        }
         engine.applyDetected3DPoseToActive(res.people[0], platform.paths.basename(imagePath));
         notice("success", t("common.success"), t("pose.extract_applied", { count: 1 }));
-        if (res.people.length > 1) {
-          notice("info", t("common.info"), t("pose.extract_multi_hint", { count: res.people.length }));
-        }
       } else {
         const res = await platform.extract.extractPose2D({
           runtimeDll,
@@ -660,19 +666,46 @@ export default function PosePage({ active }: PosePageProps) {
           saveResizedToInput,
         });
         noticeDetectorIssue(res, t);
-        if (res.people.length === 0 || !engine.applyDetected2DPoseToActive(res.people[0], platform.paths.basename(imagePath))) {
+        if (res.people.length === 0) {
+          notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          return;
+        }
+        if (res.people.length > 1) {
+          // 多人时不擅自只套第 1 人：交给指派对话框决定每个姿势落到哪个人偶
+          openAssignDialog({
+            kind: "pose2d",
+            people: res.people,
+            label: platform.paths.basename(imagePath),
+            sourceImagePath: imagePath,
+            width: res.width,
+            height: res.height,
+          });
+          return;
+        }
+        if (!engine.applyDetected2DPoseToActive(res.people[0], platform.paths.basename(imagePath))) {
           notice("warning", t("common.warning"), t("pose.extract_no_person"));
           return;
         }
         notice("success", t("common.success"), t("pose.extract_applied", { count: 1 }));
-        if (res.people.length > 1) {
-          notice("info", t("common.info"), t("pose.extract_multi_hint", { count: res.people.length }));
-        }
       }
     } catch (error) {
       notice("warning", t("extract.failed_title"), error instanceof Error ? error.message : String(error));
     } finally {
       setExtractingQuick(null);
+    }
+  };
+
+  /** 指派对话框确认后按方案套用；取消不留任何改动。 */
+  const confirmPoseAssign = (plan: PoseAssignPlan) => {
+    const payload = assignRequest?.payload;
+    const engine = engineRef.current;
+    setAssignRequest(null);
+    if (!payload || !engine || !engine.ready) return;
+    const applied = engine.applyExtractedPoses(payload, plan, poseCfgRef.current.labelDefaults);
+    if (applied > 0) {
+      notice("success", t("common.success"), t("pose.extract_applied", { count: applied }));
+    } else {
+      notice("warning", t("common.warning"), t("pose.extract_no_person"));
     }
   };
 
@@ -2611,6 +2644,15 @@ export default function PosePage({ active }: PosePageProps) {
           </aside>
         ) : null}
       </div>
+
+      {/* 提取页「应用到 3D 姿势」与原地提取检测到多人时的统一指派入口 */}
+      <PoseAssignDialog
+        key={assignRequest?.seq ?? 0}
+        payload={assignRequest?.payload ?? null}
+        characters={characters.map((char) => ({ label: char.label, colorHex: char.color.hex }))}
+        onConfirm={confirmPoseAssign}
+        onClose={() => setAssignRequest(null)}
+      />
 
       {/* 保存当前姿势弹窗 */}
       <Dialog
