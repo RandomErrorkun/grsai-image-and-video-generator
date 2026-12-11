@@ -72,6 +72,10 @@ export interface Pose2DExtractResult {
   provider: string;
   elapsedMs: number;
   resizedInput: boolean;
+  /** 人体检测器零命中，已回退为整图单人提取。 */
+  detectorFallback: boolean;
+  /** 人体检测器输出为与画面无关的常数（多见于计算设备不兼容），结果不可信。 */
+  detectorDegenerate: boolean;
 }
 
 export interface Pose3DExtractResult {
@@ -81,6 +85,10 @@ export interface Pose3DExtractResult {
   provider: string;
   elapsedMs: number;
   resizedInput: boolean;
+  /** 人体检测器零命中，已回退为整图单人提取。 */
+  detectorFallback: boolean;
+  /** 人体检测器输出为与画面无关的常数（多见于计算设备不兼容），结果不可信。 */
+  detectorDegenerate: boolean;
 }
 
 export interface OpenPoseRenderOptions {

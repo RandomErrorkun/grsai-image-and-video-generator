@@ -149,6 +149,15 @@ export function readFontFamily(value: unknown): string {
   return typeof value === "string" && (FONT_FAMILIES as readonly string[]).includes(value) ? value : FONT_FAMILIES[0];
 }
 
+/**
+ * 显卡列表按 LUID 与硬件签名去重后，旧配置里保存的序号可能已失效（例如被合并掉的核显别名）。
+ * 列表已加载却找不到的序号按「自动」处理，与后端解析实际设备的回落规则一致；列表尚未加载时原样返回。
+ */
+export function effectiveGpuDeviceId(stored: number, adapters: readonly { index: number }[]): number {
+  if (adapters.length === 0 || stored < 0) return stored;
+  return adapters.some((gpu) => gpu.index === stored) ? stored : -1;
+}
+
 /** 输入框里提交上来的整数文字：只有数字才认，其余返回 null。 */
 export function parseDigits(text: string | undefined): number | null {
   if (!text || !/^\d+$/.test(text)) return null;

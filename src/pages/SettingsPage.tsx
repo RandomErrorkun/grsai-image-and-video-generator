@@ -90,6 +90,7 @@ import {
   clampDecimalToRange,
   clampToRange,
   detectAccentPalette,
+  effectiveGpuDeviceId,
   filterAccentSwatches,
   getAccentPaletteEntries,
   parseDecimalInput,
@@ -436,14 +437,17 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
   const confirmSubSection = () => {
     if (!activeSub) return;
     const keys = SUB_SECTION_KEYS[activeSub];
+    // 显卡列表去重后旧配置里的序号可能已失效：列表已加载却不存在的序号按「自动」写回，省得它一直躺在配置里
+    const normalizedGpuId = effectiveGpuDeviceId(subDraft.extract_gpu_device_id, gpuAdapters);
+    const gpuIdChanged = normalizedGpuId !== subDraft.extract_gpu_device_id;
     setDraft((current) => {
       const next: SettingsDraft = { ...current };
       for (const key of keys) {
         (next as Record<string, unknown>)[key] = subDraft[key];
       }
-      return next;
+      return gpuIdChanged ? { ...next, extract_gpu_device_id: normalizedGpuId } : next;
     });
-    if (subDirty) {
+    if (subDirty || gpuIdChanged) {
       setDirty(true);
     }
     restoreScrollPendingRef.current = true;
@@ -683,7 +687,9 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
     if (draft.extract_execution_provider === "cpu") return "CPU";
     if (draft.extract_gpu_device_id < 0) return "Auto GPU";
     const found = gpuAdapters.find((g) => g.index === draft.extract_gpu_device_id);
-    return found ? `#${found.index} ${found.name}` : `GPU #${draft.extract_gpu_device_id}`;
+    if (found) return `#${found.index} ${found.name}`;
+    // 列表已加载却找不到：序号已失效，后端会按自动处理
+    return gpuAdapters.length > 0 ? "Auto GPU" : `GPU #${draft.extract_gpu_device_id}`;
   }, [draft.extract_execution_provider, draft.extract_gpu_device_id, gpuAdapters]);
 
   const installedModelsCount = LOCAL_MODELS.filter((m) => {
@@ -1126,7 +1132,7 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <FluentSelect
                     className="settings-card__select"
-                    value={String(subDraft.extract_gpu_device_id)}
+                    value={String(effectiveGpuDeviceId(subDraft.extract_gpu_device_id, gpuAdapters))}
                     options={gpuSelectOptions}
                     disabled={subDraft.extract_execution_provider === "cpu"}
                     ariaLabel={t("settings.models.gpu.title")}

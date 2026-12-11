@@ -33,3 +33,20 @@ export function NoticeHost() {
   }, [dispatchToast]);
   return <Toaster toasterId={TOASTER_ID} position="top-end" />;
 }
+
+/**
+ * 姿势提取结果带检测器异常标记时的统一提示：输出为常数用警告，整图兜底用提醒。
+ * 提取页与姿势工坊的原地提取共用，保证两条路径给同一个说法。
+ */
+export function noticeDetectorIssue(
+  result: { detectorFallback?: boolean | null; detectorDegenerate?: boolean | null },
+  t: (key: string) => string,
+): void {
+  if (result.detectorDegenerate === true) {
+    notice("warning", t("common.warning"), t("extract.detector_degenerate"));
+    return;
+  }
+  if (result.detectorFallback === true) {
+    notice("info", t("common.info"), t("extract.detector_fallback"));
+  }
+}

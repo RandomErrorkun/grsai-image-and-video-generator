@@ -780,37 +780,44 @@ export class PoseEngine {
 
   /**
    * 消费来自「提取」Tab 的跨页姿势导入：
-   * - `applyMode === "first"`：默认切换到序号最前的角色（索引 0，即角色 A）并应用第 1 个人物；
-   * - `applyMode === "all"`：按人数依次应用到角色 0..N-1（角色不足时自动新建，上限 MAX_POSE_CHARACTERS）。
-   * 返回实际成功应用的姿势个数。
+   * - 每个人物按 `payload.targets[i]` 指定的目标人偶应用：数字为角色索引（不足时自动新建直至该索引），`"new"` 总是追加一个新人偶；
+   * - 未提供 targets 时退化为只把第 1 人应用到角色 A；
+   * - 角色达到 MAX_POSE_CHARACTERS 上限时其余姿势被跳过。
+   * 完成后切回第一个被应用的角色，返回实际成功应用的姿势个数。
    */
   applyExtractedPoses(payload: ExtractToPosePayload, labelDefaults: PoseLabelStyle): number {
     if (!this.ready || payload.people.length === 0) return 0;
-    const count =
-      payload.applyMode === "all"
-        ? Math.min(payload.people.length, MAX_POSE_CHARACTERS)
-        : 1;
+    const targets: ReadonlyArray<number | "new"> = payload.targets ?? [0];
     let applied = 0;
+    let firstApplied = -1;
 
-    for (let i = 0; i < count; i += 1) {
-      while (this.characters.length <= i) {
+    for (let i = 0; i < payload.people.length && i < targets.length; i += 1) {
+      const target = targets[i];
+      let index: number;
+      if (target === "new") {
         if (!this.addCharacter(labelDefaults, false)) break;
+        index = this.characters.length - 1;
+      } else {
+        index = Math.max(0, Math.trunc(target));
+        while (this.characters.length <= index) {
+          if (!this.addCharacter(labelDefaults, false)) break;
+        }
+        if (index >= this.characters.length) continue;
       }
-      if (i >= this.characters.length) break;
-      this.switchCharacter(i);
+      this.switchCharacter(index);
+      let ok = true;
       if (payload.kind === "pose3d") {
         this.applyDetected3DPoseToActive(payload.people[i], payload.label);
-        applied += 1;
       } else {
-        if (this.applyDetected2DPoseToActive(payload.people[i], payload.label)) {
-          applied += 1;
-        }
+        ok = this.applyDetected2DPoseToActive(payload.people[i], payload.label);
+      }
+      if (ok) {
+        applied += 1;
+        if (firstApplied < 0) firstApplied = index;
       }
     }
 
-    if (count > 1 && this.characters.length > 0) {
-      this.switchCharacter(0);
-    }
+    if (firstApplied >= 0) this.switchCharacter(firstApplied);
     if (this.autoFit) this.fitAllCharacters(false);
     this.callbacks.onStateChange();
     this.callbacks.onPreviewInvalidated();

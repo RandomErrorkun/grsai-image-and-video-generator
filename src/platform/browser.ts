@@ -500,6 +500,8 @@ export const browserPlatform: Platform = {
         provider: "Mock",
         elapsedMs: 95,
         resizedInput: false,
+        detectorFallback: false,
+        detectorDegenerate: false,
       };
     },
     async extractPose3D() {
@@ -541,6 +543,8 @@ export const browserPlatform: Platform = {
         provider: "Mock",
         elapsedMs: 140,
         resizedInput: false,
+        detectorFallback: false,
+        detectorDegenerate: false,
       };
     },
     unloadSessions: noop,

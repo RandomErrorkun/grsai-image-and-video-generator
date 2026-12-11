@@ -139,6 +139,37 @@
   gap: 4px 10px;
 }
 
+.extract-assign {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.extract-assign__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.extract-assign__who {
+  flex: none;
+  min-width: 28px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.extract-assign__select {
+  flex: 1;
+  min-width: 0;
+}
+
+.extract-assign__hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
 .extract-status-text {
   font-size: 12px;
   color: var(--text-secondary);

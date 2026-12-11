@@ -47,7 +47,7 @@ import {
   Video20Regular,
 } from "@fluentui/react-icons";
 import { FluentSelect } from "../components/FluentSelect";
-import { notice } from "../components/Notice";
+import { notice, noticeDetectorIssue } from "../components/Notice";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   RUNTIME_MODEL_ID,
@@ -641,8 +641,12 @@ export default function PosePage({ active }: PosePageProps) {
           notice("warning", t("common.warning"), t("pose.extract_no_person"));
           return;
         }
+        noticeDetectorIssue(res, t);
         engine.applyDetected3DPoseToActive(res.people[0], platform.paths.basename(imagePath));
         notice("success", t("common.success"), t("pose.extract_applied", { count: 1 }));
+        if (res.people.length > 1) {
+          notice("info", t("common.info"), t("pose.extract_multi_hint", { count: res.people.length }));
+        }
       } else {
         const res = await platform.extract.extractPose2D({
           runtimeDll,
@@ -655,11 +659,15 @@ export default function PosePage({ active }: PosePageProps) {
           gpuDeviceId,
           saveResizedToInput,
         });
+        noticeDetectorIssue(res, t);
         if (res.people.length === 0 || !engine.applyDetected2DPoseToActive(res.people[0], platform.paths.basename(imagePath))) {
           notice("warning", t("common.warning"), t("pose.extract_no_person"));
           return;
         }
         notice("success", t("common.success"), t("pose.extract_applied", { count: 1 }));
+        if (res.people.length > 1) {
+          notice("info", t("common.info"), t("pose.extract_multi_hint", { count: res.people.length }));
+        }
       }
     } catch (error) {
       notice("warning", t("extract.failed_title"), error instanceof Error ? error.message : String(error));

@@ -9,6 +9,7 @@ import {
   clampDecimalToRange,
   clampToRange,
   detectAccentPalette,
+  effectiveGpuDeviceId,
   filterAccentSwatches,
   getAccentPaletteEntries,
   parseDecimalInput,
@@ -187,6 +188,22 @@ describe("readSettings", () => {
   it("字体不在下拉框列表里时显示第一项", () => {
     expect(readSettings(storeOf({ text_font_family: "Segoe UI" })).text_font_family).toBe("JetBrainsMapleMono");
     expect(readSettings(storeOf({ text_font_family: "KaiTi" })).text_font_family).toBe("KaiTi");
+  });
+});
+
+describe("effectiveGpuDeviceId", () => {
+  it("keeps indices still in the list and sends stale ones back to auto", () => {
+    const adapters = [{ index: 0 }, { index: 1 }];
+    expect(effectiveGpuDeviceId(1, adapters)).toBe(1);
+    expect(effectiveGpuDeviceId(0, adapters)).toBe(0);
+    expect(effectiveGpuDeviceId(-1, adapters)).toBe(-1);
+    // 旧配置里的 2 号是列表去重后已合并掉的核显别名
+    expect(effectiveGpuDeviceId(2, adapters)).toBe(-1);
+  });
+
+  it("leaves the stored value alone until the adapter list has loaded", () => {
+    expect(effectiveGpuDeviceId(2, [])).toBe(2);
+    expect(effectiveGpuDeviceId(-1, [])).toBe(-1);
   });
 });
 

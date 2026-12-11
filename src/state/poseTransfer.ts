@@ -18,14 +18,17 @@ export type ExtractToPosePayload =
   | {
       kind: "pose3d";
       people: DetectedPerson3D[];
-      /** "first" 仅应用到序号最前的角色 A；"all" 按人数依次应用（不足自动新建角色）。 */
-      applyMode: "first" | "all";
+      /**
+       * 与 people 逐项对应的目标人偶：非负整数为角色索引（A=0），不存在时自动新建；"new" 表示总是追加一个新人偶。
+       * 省略时退化为「只应用第 1 人到角色 A」。
+       */
+      targets?: ReadonlyArray<number | "new">;
       label?: string;
     }
   | {
       kind: "pose2d";
       people: DetectedPerson2D[];
-      applyMode: "first" | "all";
+      targets?: ReadonlyArray<number | "new">;
       label?: string;
     };
 

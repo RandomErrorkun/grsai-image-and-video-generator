@@ -138,6 +138,10 @@ pub struct Pose2DExtractResult {
     pub provider: String,
     pub elapsed_ms: u64,
     pub resized_input: bool,
+    /// 人体检测器零命中，已回退为整图单人提取。
+    pub detector_fallback: bool,
+    /// 人体检测器输出为与画面无关的常数（多见于计算设备不兼容），结果不可信。
+    pub detector_degenerate: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,6 +153,10 @@ pub struct Pose3DExtractResult {
     pub provider: String,
     pub elapsed_ms: u64,
     pub resized_input: bool,
+    /// 人体检测器零命中，已回退为整图单人提取。
+    pub detector_fallback: bool,
+    /// 人体检测器输出为与画面无关的常数（多见于计算设备不兼容），结果不可信。
+    pub detector_degenerate: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -293,18 +301,29 @@ pub fn enumerate_gpu_adapters_sync() -> Vec<GpuAdapterInfo> {
     adapters
 }
 
-/// 当用户选择「自动（最佳独显）」（device_id < 0）时，挑出显存最大的非软件显卡对应的 DXGI index。
-pub fn resolve_gpu_device_id(requested: i32) -> u32 {
-    if requested >= 0 {
+/// 从已枚举的显卡里挑出实际生效的 DirectML `device_id`：
+/// - `requested < 0`（自动）：取专用显存最大的非软件显卡；
+/// - `requested >= 0`：仅当该序号仍在枚举列表中才沿用，否则同样回落到自动。列表按 LUID 与硬件签名去重后，
+///   旧配置里保存的序号可能已不在列表里（例如被合并的核显别名），直接沿用会让推理静默跑到输出异常的适配器上；
+/// - 列表为空（非 Windows 或枚举失败）时按非负值原样返回，交由 ONNX Runtime 自行处理。
+fn pick_effective_gpu_device(requested: i32, adapters: &[GpuAdapterInfo]) -> u32 {
+    if adapters.is_empty() {
+        return requested.max(0) as u32;
+    }
+    if requested >= 0 && adapters.iter().any(|a| a.index == requested as u32) {
         return requested as u32;
     }
-    let adapters = enumerate_gpu_adapters_sync();
     adapters
-        .into_iter()
+        .iter()
         .filter(|a| !a.is_software)
         .max_by_key(|a| a.vram_mb)
         .map(|a| a.index)
         .unwrap_or(0)
+}
+
+/// 解析本次推理实际使用的 DirectML `device_id`（自动模式取显存最大的非软件显卡；已失效的序号回落到自动）。
+pub fn resolve_gpu_device_id(requested: i32) -> u32 {
+    pick_effective_gpu_device(requested, &enumerate_gpu_adapters_sync())
 }
 
 #[cfg(not(windows))]
@@ -699,6 +718,20 @@ struct DetBox {
     score: f32,
 }
 
+/// 共享人体检测器的一次输出。
+struct DetectorOutput {
+    boxes: Vec<DetBox>,
+    /// 检测框为空，已回退为整图单人框。
+    fallback: bool,
+    /// 输出为与画面无关的常数（目标度峰值恒为 0.5 且类别分峰值趋近 0），多见于计算设备不兼容。
+    degenerate: bool,
+}
+
+/// 判定检测器输出是否为与画面无关的常数：没有任何框通过阈值，目标度峰值恒为 sigmoid(0) = 0.5，类别分峰值趋近 0。
+fn is_degenerate_detector_output(kept: &[DetBox], max_obj: f32, max_score: f32) -> bool {
+    kept.is_empty() && (max_obj - 0.5).abs() < 1e-3 && max_score < 1e-6
+}
+
 fn iou(a: &DetBox, b: &DetBox) -> f32 {
     let ix1 = a.x1.max(b.x1);
     let iy1 = a.y1.max(b.y1);
@@ -733,9 +766,9 @@ fn run_yolox_detector(
     rgb: &RgbImage,
     ep_mode: &str,
     gpu_device_id: u32,
-) -> Result<(Vec<DetBox>, String), String> {
+) -> Result<DetectorOutput, String> {
     let (orig_w, orig_h) = (rgb.width() as usize, rgb.height() as usize);
-    let (in_h, in_w, provider, outputs) = {
+    let (in_h, in_w, outputs) = {
         let mut guard = state
             .inner
             .lock()
@@ -757,9 +790,8 @@ fn run_yolox_detector(
                 tensor[[0, 2, y, x]] = f32::from(px[0]);
             }
         }
-        let provider = cached.provider.clone();
         let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
-        (in_h, in_w, provider, outputs)
+        (in_h, in_w, outputs)
     };
 
     let ratio = (in_w as f32 / orig_w.max(1) as f32).min(in_h as f32 / orig_h.max(1) as f32);
@@ -791,11 +823,19 @@ fn run_yolox_detector(
     let use_raw_grid = grids.len() == num_preds;
 
     let mut boxes = Vec::new();
+    let mut max_obj = 0.0_f32;
+    let mut max_score = 0.0_f32;
     for i in 0..num_preds {
         let row = &data[i * stride_cols..(i + 1) * stride_cols];
         let obj = row[4];
         let person_cls = row[5];
         let score = obj * person_cls;
+        if obj.is_finite() {
+            max_obj = max_obj.max(obj);
+        }
+        if score.is_finite() {
+            max_score = max_score.max(score);
+        }
         if score < 0.35 {
             continue;
         }
@@ -831,7 +871,9 @@ fn run_yolox_detector(
         let area_b = (b.x2 - b.x1) * (b.y2 - b.y1);
         area_b.total_cmp(&area_a)
     });
-    if kept.is_empty() {
+    let fallback = kept.is_empty();
+    let degenerate = is_degenerate_detector_output(&kept, max_obj, max_score);
+    if fallback {
         // 特写/局部图未触发检测框时回退整图，保证仍能尽力提取
         kept.push(DetBox {
             x1: 0.0,
@@ -841,7 +883,11 @@ fn run_yolox_detector(
             score: 0.5,
         });
     }
-    Ok((kept, provider))
+    Ok(DetectorOutput {
+        boxes: kept,
+        fallback,
+        degenerate,
+    })
 }
 
 /// 将单个人体框按 1.25 倍扩展并保持 `target_w : target_h` 纵横比做双线性采样裁剪，
@@ -990,12 +1036,12 @@ fn run_pose2d_pipeline(
     // DWPose 两阶段：YOLOX 检测 + dw-ll_ucoco_384 SimCC 133 点
     let det_path = detector_path
         .ok_or_else(|| "DWPose requires the shared person detector (yolox_s/l).".to_string())?;
-    let (boxes, _) = run_yolox_detector(state, runtime_dll, det_path, &rgb, ep_mode, gpu_device_id)?;
+    let detection = run_yolox_detector(state, runtime_dll, det_path, &rgb, ep_mode, gpu_device_id)?;
 
-    let mut people = Vec::with_capacity(boxes.len());
+    let mut people = Vec::with_capacity(detection.boxes.len());
     let mut final_provider = "CPU".to_string();
 
-    for bbox in &boxes {
+    for bbox in &detection.boxes {
         let (target_h, target_w, outputs, provider) = {
             let mut guard = state
                 .inner
@@ -1071,7 +1117,24 @@ fn run_pose2d_pipeline(
         provider: final_provider,
         elapsed_ms: t0.elapsed().as_millis() as u64,
         resized_input,
+        detector_fallback: detection.fallback,
+        detector_degenerate: detection.degenerate,
     })
+}
+
+/// YOLO11-Pose 预处理的等比缩放 + 居中补边几何：返回 (缩放比, 有效宽, 有效高, 左右边距, 上边距)。
+fn yolo11_letterbox(
+    orig_w: u32,
+    orig_h: u32,
+    in_w: usize,
+    in_h: usize,
+) -> (f32, u32, u32, usize, usize) {
+    let ratio = (in_w as f32 / orig_w.max(1) as f32).min(in_h as f32 / orig_h.max(1) as f32);
+    let new_w = ((orig_w as f32 * ratio).round() as u32).clamp(1, in_w as u32);
+    let new_h = ((orig_h as f32 * ratio).round() as u32).clamp(1, in_h as u32);
+    let pad_x = in_w.saturating_sub(new_w as usize) / 2;
+    let pad_y = in_h.saturating_sub(new_h as usize) / 2;
+    (ratio, new_w, new_h, pad_x, pad_y)
 }
 
 fn run_yolo11_pose(
@@ -1086,15 +1149,19 @@ fn run_yolo11_pose(
     gpu_device_id: u32,
     t0: Instant,
 ) -> Result<Pose2DExtractResult, String> {
-    let in_size = 640usize;
-    let ratio = (in_size as f32 / orig_w.max(1) as f32).min(in_size as f32 / orig_h.max(1) as f32);
-    let new_w = ((orig_w as f32 * ratio).round() as u32).clamp(1, in_size as u32);
-    let new_h = ((orig_h as f32 * ratio).round() as u32).clamp(1, in_size as u32);
-    let pad_x = ((in_size as u32 - new_w) / 2) as usize;
-    let pad_y = ((in_size as u32 - new_h) / 2) as usize;
+    // 输入尺寸以模型为准（官方导出为 640×640，unileon-robotics 导出为 480×640），不能写死正方形
+    let (in_h, in_w) = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id)?;
+        input_spatial_dims(&cached.session, 640, 640)
+    };
+    let (ratio, new_w, new_h, pad_x, pad_y) = yolo11_letterbox(orig_w, orig_h, in_w, in_h);
 
     let resized = image::imageops::resize(rgb, new_w, new_h, image::imageops::FilterType::Triangle);
-    let mut tensor = Array4::<f32>::from_elem((1, 3, in_size, in_size), 114.0 / 255.0);
+    let mut tensor = Array4::<f32>::from_elem((1, 3, in_h, in_w), 114.0 / 255.0);
     for y in 0..new_h as usize {
         for x in 0..new_w as usize {
             let p = resized.get_pixel(x as u32, y as u32);
@@ -1205,6 +1272,8 @@ fn run_yolo11_pose(
         provider,
         elapsed_ms: t0.elapsed().as_millis() as u64,
         resized_input,
+        detector_fallback: false,
+        detector_degenerate: false,
     })
 }
 
@@ -1305,12 +1374,12 @@ fn run_pose3d_pipeline(
     let (rgb, resized_input) =
         load_and_prepare_image(image_path, max_edge, Some(data_dir), save_resized_to_input)?;
     let (orig_w, orig_h) = (rgb.width(), rgb.height());
-    let (boxes, _) = run_yolox_detector(state, runtime_dll, detector_path, &rgb, ep_mode, gpu_device_id)?;
+    let detection = run_yolox_detector(state, runtime_dll, detector_path, &rgb, ep_mode, gpu_device_id)?;
 
-    let mut people = Vec::with_capacity(boxes.len());
+    let mut people = Vec::with_capacity(detection.boxes.len());
     let mut final_provider = "CPU".to_string();
 
-    for bbox in &boxes {
+    for bbox in &detection.boxes {
         let (target_h, target_w, outputs, rect, provider) = {
             let mut guard = state
                 .inner
@@ -1438,6 +1507,8 @@ fn run_pose3d_pipeline(
         provider: final_provider,
         elapsed_ms: t0.elapsed().as_millis() as u64,
         resized_input,
+        detector_fallback: detection.fallback,
+        detector_degenerate: detection.degenerate,
     })
 }
 
@@ -1640,9 +1711,75 @@ mod tests {
     }
 
     #[test]
+    fn picks_effective_gpu_device_and_drops_stale_indices() {
+        let adapter = |index: u32, vram_mb: u64, is_software: bool| GpuAdapterInfo {
+            index,
+            name: String::new(),
+            vram_mb,
+            is_software,
+        };
+        // 本机实际布局：#0 核显、#1 独显；#2 是已合并掉的核显别名，不在列表里
+        let adapters = vec![
+            adapter(0, 128, false),
+            adapter(1, 7948, false),
+            adapter(3, 8192, true),
+        ];
+        assert_eq!(pick_effective_gpu_device(1, &adapters), 1); // 仍在列表里的序号照用
+        assert_eq!(pick_effective_gpu_device(0, &adapters), 0);
+        assert_eq!(pick_effective_gpu_device(2, &adapters), 1); // 失效序号回落到自动
+        assert_eq!(pick_effective_gpu_device(-1, &adapters), 1); // 自动取显存最大的硬件显卡
+        assert_eq!(pick_effective_gpu_device(2, &[]), 2); // 列表为空时原样交由 ORT 处理
+        assert_eq!(pick_effective_gpu_device(-1, &[]), 0);
+        let software_only = vec![adapter(0, 0, true)];
+        assert_eq!(pick_effective_gpu_device(5, &software_only), 0);
+    }
+
+    #[test]
+    fn letterboxes_yolo11_inputs_by_model_shape() {
+        // 1080×1920 竖图放进 640×640
+        let (ratio, w, h, pad_x, pad_y) = yolo11_letterbox(1080, 1920, 640, 640);
+        assert!((ratio - 640.0 / 1920.0).abs() < 1e-6);
+        assert_eq!((w, h, pad_x, pad_y), (360, 640, 140, 0));
+        // 810×1080 照片放进 640×480（宽×高）的非正方形输入
+        let (ratio, w, h, pad_x, pad_y) = yolo11_letterbox(810, 1080, 640, 480);
+        assert!((ratio - 480.0 / 1080.0).abs() < 1e-6);
+        assert_eq!((w, h, pad_x, pad_y), (360, 480, 140, 0));
+        // 1920×1080 横图放进 640×480
+        let (ratio, w, h, pad_x, pad_y) = yolo11_letterbox(1920, 1080, 640, 480);
+        assert!((ratio - 640.0 / 1920.0).abs() < 1e-6);
+        assert_eq!((w, h, pad_x, pad_y), (640, 360, 0, 60));
+        // 小图放大时不得超出输入边长
+        let (_, w, h, _, _) = yolo11_letterbox(100, 50, 640, 640);
+        assert_eq!((w, h), (640, 320));
+    }
+
+    #[test]
+    fn flags_only_constant_zero_detector_output_as_degenerate() {
+        // 核显别名上观察到的异常输出：目标度恒为 0.5、类别分恒为 0，且没有任何框
+        assert!(is_degenerate_detector_output(&[], 0.5, 0.0));
+        assert!(is_degenerate_detector_output(&[], 0.5004, 3e-9));
+        // 画面里确实没有可检出的人物：分数很小但目标度不是常数
+        assert!(!is_degenerate_detector_output(&[], 0.019, 0.0001));
+        assert!(!is_degenerate_detector_output(&[], 0.985, 0.0));
+        // 已有正常检测框
+        let kept = vec![DetBox {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 10.0,
+            y2: 10.0,
+            score: 0.9,
+        }];
+        assert!(!is_degenerate_detector_output(&kept, 0.5, 0.0));
+    }
+
+    #[test]
     fn enumerates_dxgi_gpu_adapters_and_smoke_tests_downloaded_models_if_present() {
         let gpus = enumerate_gpu_adapters_sync();
         println!("Detected DXGI GPUs: {:?}", gpus);
+        // 配置里存着已不在枚举列表里的序号（例如去重后合并掉的核显别名）时，必须回落到与自动模式相同的显卡
+        let auto_gpu = resolve_gpu_device_id(-1);
+        let stale_gpu = gpus.iter().map(|g| g.index).max().map_or(0, |max| max + 1);
+        assert_eq!(resolve_gpu_device_id(stale_gpu as i32), auto_gpu);
 
         // 仅当开发目录已下载模型时做端到端真推理冒烟测试（CI 或无模型环境自动跳过）
         let debug_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("debug");
@@ -1671,6 +1808,12 @@ mod tests {
         if det_model.is_file() && dw_model.is_file() {
             let res = run_pose2d_pipeline(&state, &dll, "dwpose-ll-384", &dw_model, Some(&det_model), &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
             println!("DWPose smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
+        }
+        let yolo11 = models_dir.join("pose2d").join("yolo11s-pose.onnx");
+        if yolo11.is_file() {
+            // 该导出的输入是 480×640 而非正方形，尺寸必须取自模型本身
+            let res = run_pose2d_pipeline(&state, &dll, "yolo11s-pose", &yolo11, None, &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
+            println!("YOLO11-Pose smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
         }
         let rtmw3d = models_dir.join("pose3d").join("rtmw3d-x-384x288.onnx");
         if det_model.is_file() && rtmw3d.is_file() {

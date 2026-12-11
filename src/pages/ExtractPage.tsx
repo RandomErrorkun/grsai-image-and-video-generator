@@ -21,8 +21,10 @@ import {
 } from "@fluentui/react-icons";
 import ImageDropArea from "../components/ImageDropArea";
 import type { ImageDropAreaHandle } from "../components/dropAreaTypes";
-import { notice } from "../components/Notice";
+import { notice, noticeDetectorIssue } from "../components/Notice";
 import { SegmentedHeader } from "../components/SegmentedHeader";
+import { FluentSelect } from "../components/FluentSelect";
+import { MAX_POSE_CHARACTERS } from "../core/posePalettes";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   DEFAULT_OPENPOSE_RENDER_OPTIONS,
@@ -194,7 +196,32 @@ export default function ExtractPage() {
   const [renderOpts, setRenderOpts] = useState<OpenPoseRenderOptions>({ ...DEFAULT_OPENPOSE_RENDER_OPTIONS });
   const [showBadges, setShowBadges] = useState(false);
   const [selectedPeople, setSelectedPeople] = useState<number[]>([]);
-  const [poseApplyMode, setPoseApplyMode] = useState<"first" | "all">("first");
+  // 每个人物手动指定的目标人偶："0".."25" = 角色 A..Z，"new" = 新建人偶，"skip" = 不应用；未设置时按勾选顺序依次分配 A、B、C...
+  const [targetOverrides, setTargetOverrides] = useState<Record<number, string>>({});
+
+  /** 当前勾选（留空即全选）的人物序号。 */
+  const chosenIndices = (count: number): number[] =>
+    Array.from({ length: count }, (_v, i) => i).filter((i) => selectedPeople.length === 0 || selectedPeople.includes(i));
+
+  /** 某人物的有效目标：手动覆盖优先，否则按在勾选列表中的排序依次分配。 */
+  const effectiveTarget = (personIndex: number, count: number): string => {
+    const override = targetOverrides[personIndex];
+    if (override !== undefined) return override;
+    const rank = chosenIndices(count).indexOf(personIndex);
+    return rank >= 0 ? String(Math.min(rank, MAX_POSE_CHARACTERS - 1)) : "skip";
+  };
+
+  const targetOptions = useMemo(
+    () => [
+      ...Array.from({ length: MAX_POSE_CHARACTERS }, (_v, i) => ({
+        value: String(i),
+        label: t("extract.target_char", { name: String.fromCharCode(65 + i) }),
+      })),
+      { value: "new", label: t("extract.target_new") },
+      { value: "skip", label: t("extract.target_skip") },
+    ],
+    [t],
+  );
 
   const activePosePeople: readonly DetectedPerson2D[] = useMemo(() => {
     if (previewTab === "pose3d" && pose3dResult) return pose3dResult.people;
@@ -217,6 +244,7 @@ export default function ExtractPage() {
         setPose2dResult(null);
         setPose3dResult(null);
         setSelectedPeople([]);
+        setTargetOverrides({});
         setPreviewTab("source");
       }
       return next;
@@ -338,6 +366,7 @@ export default function ExtractPage() {
       });
       setPose2dResult(res);
       setSelectedPeople([]);
+      setTargetOverrides({});
       setLastMeta({ provider: res.provider, elapsedMs: res.elapsedMs });
       setPreviewTab("pose2d");
       if (saveExtractToInput && res.width > 0 && res.height > 0) {
@@ -351,6 +380,7 @@ export default function ExtractPage() {
         t("common.success"),
         t("extract.pose2d_done", { count: res.people.length, ms: res.elapsedMs, device: res.provider }),
       );
+      noticeDetectorIssue(res, t);
     } catch (error) {
       notice("warning", t("extract.failed_title"), error instanceof Error ? error.message : String(error));
     } finally {
@@ -381,6 +411,7 @@ export default function ExtractPage() {
       });
       setPose3dResult(res);
       setSelectedPeople([]);
+      setTargetOverrides({});
       setLastMeta({ provider: res.provider, elapsedMs: res.elapsedMs });
       setPreviewTab("pose3d");
       if (saveExtractToInput && res.width > 0 && res.height > 0) {
@@ -394,6 +425,7 @@ export default function ExtractPage() {
         t("common.success"),
         t("extract.pose3d_done", { count: res.people.length, ms: res.elapsedMs, device: res.provider }),
       );
+      noticeDetectorIssue(res, t);
     } catch (error) {
       notice("warning", t("extract.failed_title"), error instanceof Error ? error.message : String(error));
     } finally {
@@ -539,51 +571,40 @@ export default function ExtractPage() {
   };
 
   const applyPoseTo3DStudio = () => {
-    const filterList = <T,>(list: readonly T[]): T[] =>
-      selectedPeople.length > 0 ? list.filter((_p, i) => selectedPeople.includes(i)) : [...list];
-
-    if (previewTab === "pose3d" && pose3dResult && pose3dResult.people.length > 0) {
-      const chosen = filterList(pose3dResult.people);
-      if (chosen.length === 0) return;
-      sendExtractToPose({
-        kind: "pose3d",
-        people: chosen,
-        applyMode: poseApplyMode,
-        label: sourcePath ? platform.paths.basename(sourcePath) : "3D Extract",
-      });
+    // 优先使用当前所在的 2D/3D 视图结果；停在原图/深度图时优先 3D，其次 2D
+    const kind: "pose3d" | "pose2d" | null =
+      previewTab === "pose3d" && pose3dResult && pose3dResult.people.length > 0
+        ? "pose3d"
+        : previewTab === "pose2d" && pose2dResult && pose2dResult.people.length > 0
+          ? "pose2d"
+          : pose3dResult && pose3dResult.people.length > 0
+            ? "pose3d"
+            : pose2dResult && pose2dResult.people.length > 0
+              ? "pose2d"
+              : null;
+    if (!kind) {
+      notice("warning", t("common.warning"), t("extract.no_pose_to_apply"));
       return;
     }
-    if (previewTab === "pose2d" && pose2dResult && pose2dResult.people.length > 0) {
-      const chosen = filterList(pose2dResult.people);
-      if (chosen.length === 0) return;
-      sendExtractToPose({
-        kind: "pose2d",
-        people: chosen,
-        applyMode: poseApplyMode,
-        label: sourcePath ? platform.paths.basename(sourcePath) : "2D Extract",
-      });
+    const all = kind === "pose3d" ? pose3dResult!.people : pose2dResult!.people;
+    const keptIndices: number[] = [];
+    const targets: Array<number | "new"> = [];
+    for (let i = 0; i < all.length; i += 1) {
+      const raw = effectiveTarget(i, all.length);
+      if (raw === "skip") continue;
+      keptIndices.push(i);
+      targets.push(raw === "new" ? "new" : Number(raw));
+    }
+    if (keptIndices.length === 0) {
+      notice("warning", t("common.warning"), t("extract.no_person_selected"));
       return;
     }
-    // 若用户当前停在原图或深度图标签，优先发已有 3D 结果，否则发已有 2D 结果
-    if (pose3dResult && pose3dResult.people.length > 0) {
-      sendExtractToPose({
-        kind: "pose3d",
-        people: filterList(pose3dResult.people),
-        applyMode: poseApplyMode,
-        label: sourcePath ? platform.paths.basename(sourcePath) : "3D Extract",
-      });
-      return;
+    const label = sourcePath ? platform.paths.basename(sourcePath) : kind === "pose3d" ? "3D Extract" : "2D Extract";
+    if (kind === "pose3d") {
+      sendExtractToPose({ kind, people: keptIndices.map((i) => pose3dResult!.people[i]), targets, label });
+    } else {
+      sendExtractToPose({ kind, people: keptIndices.map((i) => pose2dResult!.people[i]), targets, label });
     }
-    if (pose2dResult && pose2dResult.people.length > 0) {
-      sendExtractToPose({
-        kind: "pose2d",
-        people: filterList(pose2dResult.people),
-        applyMode: poseApplyMode,
-        label: sourcePath ? platform.paths.basename(sourcePath) : "2D Extract",
-      });
-      return;
-    }
-    notice("warning", t("common.warning"), t("extract.no_pose_to_apply"));
   };
 
   const togglePerson = (index: number) => {
@@ -752,29 +773,41 @@ export default function ExtractPage() {
                   />
                 </div>
 
-                {activePosePeople.length > 1 ? (
+                {activePosePeople.length > 0 ? (
                   <div className="extract-people">
                     <span className="extract-people__label">
                       {t("extract.people_found", { count: activePosePeople.length })}
                     </span>
-                    <div className="extract-people__chips">
+                    {activePosePeople.length > 1 ? (
+                      <div className="extract-people__chips">
+                        {activePosePeople.map((_person, idx) => (
+                          <Checkbox
+                            key={idx}
+                            size="medium"
+                            label={`#${idx + 1}`}
+                            checked={selectedPeople.length === 0 || selectedPeople.includes(idx)}
+                            onChange={() => togglePerson(idx)}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+                    <span className="extract-people__label">{t("extract.assign_title")}</span>
+                    <div className="extract-assign">
                       {activePosePeople.map((_person, idx) => (
-                        <Checkbox
-                          key={idx}
-                          size="medium"
-                          label={`#${idx + 1}`}
-                          checked={selectedPeople.length === 0 || selectedPeople.includes(idx)}
-                          onChange={() => togglePerson(idx)}
-                        />
+                        <div key={idx} className="extract-assign__row">
+                          <span className="extract-assign__who">{`#${idx + 1}`}</span>
+                          <FluentSelect
+                            className="extract-assign__select"
+                            size="small"
+                            value={effectiveTarget(idx, activePosePeople.length)}
+                            options={targetOptions}
+                            ariaLabel={t("extract.assign_title")}
+                            onChange={(value) => setTargetOverrides((prev) => ({ ...prev, [idx]: value }))}
+                          />
+                        </div>
                       ))}
                     </div>
-                    <div className="extract-options__row">
-                      <Checkbox
-                        label={t("extract.apply_all_people")}
-                        checked={poseApplyMode === "all"}
-                        onChange={(_e, data) => setPoseApplyMode(data.checked === true ? "all" : "first")}
-                      />
-                    </div>
+                    <span className="extract-assign__hint">{t("extract.assign_hint")}</span>
                   </div>
                 ) : null}
               </div>
