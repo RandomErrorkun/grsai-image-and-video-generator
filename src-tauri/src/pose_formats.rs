@@ -213,7 +213,6 @@ mod tests {
 
     #[test]
     fn decodes_heatmap_peaks_into_input_pixels() {
-        // 2 个关键点 x 2x2 热图，输入 8x4：每格对应 4x2 个输入像素
         // 308 个关键点 x 2x2 热图，输入 8x4：每格对应 4x2 个输入像素
         let shape = [1, SAPIENS2_KEYPOINT_COUNT, 2, 2];
         let mut data = vec![0.0; SAPIENS2_KEYPOINT_COUNT * 4];

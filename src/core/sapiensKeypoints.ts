@@ -158,6 +158,7 @@ export const SAPIENS2_TO_COCO17: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8,
 /** 原生手部 21 点（指尖在前、手腕在末位）到 OpenPose 手序（手腕、拇指到小指各 4 节）的下标对照。 */
 export const SAPIENS2_HAND_TO_OPENPOSE: readonly number[] = [20, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12, 19, 18, 17, 16];
 
-/** 右手、左手在原生点序中的闭区间。 */
+/** 右手、左手在原生点序中的闭区间；脸部点位从 70 号开始。 */
 export const SAPIENS2_RIGHT_HAND: readonly [number, number] = [21, 41];
 export const SAPIENS2_LEFT_HAND: readonly [number, number] = [42, 62];
+export const SAPIENS2_FACE_START = 70;

@@ -592,3 +592,12 @@
   flex: none;
   min-width: 26px;
 }
+
+.settings-model-row__url-line + .settings-model-row__url-line {
+  margin-top: 4px;
+}
+
+.settings-model-row__manual {
+  font-size: 12px;
+  color: var(--text-secondary);
+}

@@ -5,8 +5,18 @@
  * 默认直连 Hugging Face 官方站；填写镜像站地址时自动切换镜像域名。
  */
 
-export type LocalModelCategory = "runtime" | "detector" | "depth" | "pose2d" | "pose3d";
+export type LocalModelCategory = "runtime" | "detector" | "depth" | "pose2d" | "pose3d" | "pointmap";
 export type ExecutionProviderMode = "auto" | "cpu";
+
+/** 多文件模型中的一个文件（例如 `.onnx` 图与 `.onnx.data` 外部权重）。 */
+export interface LocalModelFileSpec {
+  /** 相对于 `<dataDir>/models/` 的 POSIX 路径。 */
+  readonly relativePath: string;
+  /** Hugging Face 仓库内文件路径。 */
+  readonly hfPath: string;
+  /** 预计大小（MB）。 */
+  readonly approxSizeMB: number;
+}
 
 export interface LocalModelSpec {
   readonly id: string;
@@ -29,10 +39,16 @@ export interface LocalModelSpec {
   readonly directUrl?: string;
   /** 若下载产物为 ZIP/NUPKG，指定需要提取的内部条目路径。 */
   readonly zipEntry?: string;
-  /** 是否依赖共享人体检测器（yolox_s / yolox_l）。 */
+  /** 是否依赖共享人体检测器（yolox_s / yolox_l / rf-detr-*）。 */
   readonly requiresDetector?: boolean;
   /** 是否依赖 ONNX Runtime（runtime 本身除外）。 */
   readonly requiresRuntime?: boolean;
+  /** 多文件模型的全部文件；缺省表示单文件模型（即 relativePath 与 hfPath 本身）。 */
+  readonly files?: readonly LocalModelFileSpec[];
+  /** 只适合 CPU 推理（int8 量化），无论计算设备怎么选都走 CPU 会话。 */
+  readonly cpuOnly?: boolean;
+  /** 不提供应用内下载：只给出下载地址，由用户自行下载后放入目录。 */
+  readonly manualDownload?: boolean;
 }
 
 export const DEFAULT_HF_ORIGIN = "https://huggingface.co";
@@ -75,6 +91,70 @@ export const LOCAL_MODELS: readonly LocalModelSpec[] = [
     hfRepo: "yzd-v/DWPose",
     hfPath: "yolox_l.onnx",
     requiresRuntime: true,
+  },
+  {
+    id: "rf-detr-small",
+    category: "detector",
+    relativePath: "detectors/rf-detr-small.onnx",
+    name: "RF-DETR Small (Person Detector)",
+    descriptionKey: "models.desc.rf_detr_small",
+    approxSizeMB: 114,
+    source: "huggingface",
+    hfRepo: "PierreMarieCurie/rf-detr-onnx",
+    hfPath: "rf-detr-small.onnx",
+    requiresRuntime: true,
+  },
+  {
+    id: "rf-detr-medium",
+    category: "detector",
+    relativePath: "detectors/rf-detr-medium.onnx",
+    name: "RF-DETR Medium (Person Detector)",
+    descriptionKey: "models.desc.rf_detr_medium",
+    approxSizeMB: 121,
+    source: "huggingface",
+    hfRepo: "PierreMarieCurie/rf-detr-onnx",
+    hfPath: "rf-detr-medium.onnx",
+    requiresRuntime: true,
+  },
+  {
+    id: "rf-detr-large",
+    category: "detector",
+    relativePath: "detectors/rf-detr-large-2026.onnx",
+    name: "RF-DETR Large (Person Detector)",
+    descriptionKey: "models.desc.rf_detr_large",
+    approxSizeMB: 122,
+    source: "huggingface",
+    hfRepo: "PierreMarieCurie/rf-detr-onnx",
+    hfPath: "rf-detr-large-2026.onnx",
+    requiresRuntime: true,
+  },
+  {
+    // Roboflow 平台模型许可，不提供应用内下载，只给出地址
+    id: "rf-detr-xlarge",
+    category: "detector",
+    relativePath: "detectors/rf-detr-xlarge.onnx",
+    name: "RF-DETR X-Large (Manual)",
+    descriptionKey: "models.desc.rf_detr_xlarge",
+    approxSizeMB: 458,
+    source: "huggingface",
+    hfRepo: "PierreMarieCurie/rf-detr-onnx",
+    hfPath: "rf-detr-xlarge.onnx",
+    requiresRuntime: true,
+    manualDownload: true,
+  },
+  {
+    // Roboflow 平台模型许可，同上
+    id: "rf-detr-xxlarge",
+    category: "detector",
+    relativePath: "detectors/rf-detr-xxlarge.onnx",
+    name: "RF-DETR XX-Large (Manual)",
+    descriptionKey: "models.desc.rf_detr_xxlarge",
+    approxSizeMB: 460,
+    source: "huggingface",
+    hfRepo: "PierreMarieCurie/rf-detr-onnx",
+    hfPath: "rf-detr-xxlarge.onnx",
+    requiresRuntime: true,
+    manualDownload: true,
   },
   {
     id: "depth-anything-v2-small",
@@ -138,6 +218,57 @@ export const LOCAL_MODELS: readonly LocalModelSpec[] = [
     requiresRuntime: true,
   },
   {
+    id: "sapiens2-pose-0.4b",
+    category: "pose2d",
+    relativePath: "pose2d/pose_0.4b_fp32.onnx",
+    name: "Sapiens2 Pose 0.4B (308pt)",
+    descriptionKey: "models.desc.sapiens2_pose_04b",
+    approxSizeMB: 1707,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pose/pose_0.4b_fp32.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    files: [
+      { relativePath: "pose2d/pose_0.4b_fp32.onnx", hfPath: "pose/pose_0.4b_fp32.onnx", approxSizeMB: 4 },
+      { relativePath: "pose2d/pose_0.4b_fp32.onnx.data", hfPath: "pose/pose_0.4b_fp32.onnx.data", approxSizeMB: 1703 },
+    ],
+  },
+  {
+    id: "sapiens2-pose-0.8b",
+    category: "pose2d",
+    relativePath: "pose2d/pose_0.8b_fp32.onnx",
+    name: "Sapiens2 Pose 0.8B (308pt)",
+    descriptionKey: "models.desc.sapiens2_pose_08b",
+    approxSizeMB: 3400,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pose/pose_0.8b_fp32.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    files: [
+      { relativePath: "pose2d/pose_0.8b_fp32.onnx", hfPath: "pose/pose_0.8b_fp32.onnx", approxSizeMB: 5 },
+      { relativePath: "pose2d/pose_0.8b_fp32.onnx.data", hfPath: "pose/pose_0.8b_fp32.onnx.data", approxSizeMB: 3395 },
+    ],
+  },
+  {
+    id: "sapiens2-pose-1b",
+    category: "pose2d",
+    relativePath: "pose2d/pose_1b_fp32.onnx",
+    name: "Sapiens2 Pose 1B (308pt)",
+    descriptionKey: "models.desc.sapiens2_pose_1b",
+    approxSizeMB: 6086,
+    source: "huggingface",
+    hfRepo: "WeReCooking/sapiens2-onnx",
+    hfPath: "pose/pose_1b_fp32.onnx",
+    requiresRuntime: true,
+    requiresDetector: true,
+    files: [
+      { relativePath: "pose2d/pose_1b_fp32.onnx", hfPath: "pose/pose_1b_fp32.onnx", approxSizeMB: 6 },
+      { relativePath: "pose2d/pose_1b_fp32.onnx.data", hfPath: "pose/pose_1b_fp32.onnx.data", approxSizeMB: 6080 },
+    ],
+  },
+  {
     id: "rtmw3d-x",
     category: "pose3d",
     relativePath: "pose3d/rtmw3d-x-384x288.onnx",
@@ -175,13 +306,48 @@ export function resolveHfOrigin(mirrorUrl: unknown): string {
   }
 }
 
-/** 计算某个模型的实际下载地址（HF 模型跟随镜像站设置，NuGet 直链直接走全局代理）。 */
-export function resolveModelDownloadUrl(spec: LocalModelSpec, hfMirrorUrl?: unknown): string {
+/** 模型包含的全部文件：单文件模型即其自身。 */
+export function localModelFiles(spec: LocalModelSpec): readonly LocalModelFileSpec[] {
+  return (
+    spec.files ?? [
+      { relativePath: spec.relativePath, hfPath: spec.hfPath ?? "", approxSizeMB: spec.approxSizeMB },
+    ]
+  );
+}
+
+/** 检查与下载时使用的分文件 ID：第 0 个文件沿用模型 ID，其余为 `模型ID#序号`。 */
+export function modelFileId(modelId: string, fileIndex: number): string {
+  return fileIndex === 0 ? modelId : `${modelId}#${fileIndex}`;
+}
+
+/** 从分文件 ID 还原模型 ID。 */
+export function modelIdOf(fileId: string): string {
+  return fileId.split("#")[0] ?? fileId;
+}
+
+/** 单个文件的检查结果（与平台层返回的结构一致）。 */
+export interface ModelFileCheck {
+  status: string;
+  sizeBytes: number;
+  localSha256: string | null;
+  remoteSha256: string | null;
+}
+
+/** 把模型各文件的状态合成整体状态：缺任一文件即缺失，任一文件哈希不符即不符，全部通过校验才算已校验。 */
+export function mergeModelFileStatus(statuses: readonly string[]): string {
+  if (statuses.length === 0 || statuses.includes("missing")) return "missing";
+  if (statuses.includes("hash_mismatch")) return "hash_mismatch";
+  if (statuses.every((status) => status === "verified")) return "verified";
+  return "unverified";
+}
+
+/** 计算某个文件的下载地址（HF 模型跟随镜像站设置，NuGet 直链直接走全局代理）。 */
+export function resolveModelDownloadUrl(spec: LocalModelSpec, hfMirrorUrl?: unknown, hfPath?: string): string {
   if (spec.source === "nuget") {
     return spec.directUrl ?? "";
   }
   const origin = resolveHfOrigin(hfMirrorUrl);
-  return `${origin}/${spec.hfRepo}/resolve/main/${spec.hfPath}`;
+  return `${origin}/${spec.hfRepo}/resolve/main/${hfPath ?? spec.hfPath}`;
 }
 
 /** 给出执行该模型前需要准备好的全部组件 ID（按依赖顺序：runtime -> detector -> model）。 */

@@ -3,8 +3,12 @@ import {
   DEFAULT_HF_ORIGIN,
   LOCAL_MODELS,
   RUNTIME_MODEL_ID,
+  localModelFiles,
   localModelSpec,
   localModelsByCategory,
+  mergeModelFileStatus,
+  modelFileId,
+  modelIdOf,
   normalizeExecutionProvider,
   normalizeModelSelection,
   requiredAssetIds,
@@ -51,5 +55,48 @@ describe("local model catalog", () => {
     expect(normalizeModelSelection("bogus", "depth", "depth-anything-v2-small")).toBe("depth-anything-v2-small");
     expect(normalizeExecutionProvider("cpu")).toBe("cpu");
     expect(normalizeExecutionProvider("gpu")).toBe("auto");
+  });
+
+  it("declares the RF-DETR detectors and the multi-file Sapiens2 pose models", () => {
+    expect(localModelSpec("rf-detr-xlarge")).toMatchObject({ category: "detector", manualDownload: true });
+    expect(localModelSpec("rf-detr-xxlarge")?.manualDownload).toBe(true);
+    expect(localModelSpec("rf-detr-small")?.manualDownload).toBeUndefined();
+    expect(requiredAssetIds("sapiens2-pose-0.4b", "rf-detr-small")).toEqual([
+      RUNTIME_MODEL_ID,
+      "rf-detr-small",
+      "sapiens2-pose-0.4b",
+    ]);
+
+    const sapiens = localModelSpec("sapiens2-pose-0.4b")!;
+    expect(sapiens.files?.map((file) => file.relativePath)).toEqual([
+      "pose2d/pose_0.4b_fp32.onnx",
+      "pose2d/pose_0.4b_fp32.onnx.data",
+    ]);
+    expect(
+      localModelFiles(sapiens).map((file) => resolveModelDownloadUrl(sapiens, "hf-mirror.com", file.hfPath)),
+    ).toEqual([
+      "https://hf-mirror.com/WeReCooking/sapiens2-onnx/resolve/main/pose/pose_0.4b_fp32.onnx",
+      "https://hf-mirror.com/WeReCooking/sapiens2-onnx/resolve/main/pose/pose_0.4b_fp32.onnx.data",
+    ]);
+    // 单文件模型沿用原来的相对路径与下载地址
+    const depth = localModelSpec("depth-anything-v2-small")!;
+    expect(localModelFiles(depth).map((file) => file.relativePath)).toEqual([depth.relativePath]);
+    expect(resolveModelDownloadUrl(depth, "", depth.hfPath)).toBe(resolveModelDownloadUrl(depth, ""));
+    // 每个多文件模型的主文件路径都是它的第一个文件
+    for (const spec of LOCAL_MODELS) {
+      expect(localModelFiles(spec)[0]?.relativePath).toBe(spec.relativePath);
+    }
+  });
+
+  it("splits multi-file model ids and merges per-file status", () => {
+    expect(modelFileId("model", 0)).toBe("model");
+    expect(modelFileId("model", 1)).toBe("model#1");
+    expect(modelIdOf("model#1")).toBe("model");
+    expect(modelIdOf("model")).toBe("model");
+    expect(mergeModelFileStatus([])).toBe("missing");
+    expect(mergeModelFileStatus(["verified", "missing"])).toBe("missing");
+    expect(mergeModelFileStatus(["hash_mismatch", "verified"])).toBe("hash_mismatch");
+    expect(mergeModelFileStatus(["verified", "unverified"])).toBe("unverified");
+    expect(mergeModelFileStatus(["verified", "verified"])).toBe("verified");
   });
 });

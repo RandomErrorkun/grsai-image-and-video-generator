@@ -221,6 +221,11 @@ export default function ExtractPage() {
     return { w: 0, h: 0 };
   }, [previewTab, pose2dResult, pose3dResult]);
 
+  // 当前结果带 Sapiens2 原生点位时才显示「原生骨架」样式开关
+  const hasNativePose =
+    previewTab === "pose2d" &&
+    Boolean(pose2dResult?.people.some((person) => person.native?.format === "sapiens2"));
+
   // 原图变化时清空旧提取结果并预加载 Image 供原图叠加使用
   const onSourceChange = useCallback((paths: string[]) => {
     const next = paths[0] ?? null;
@@ -341,6 +346,7 @@ export default function ExtractPage() {
         runtimeDll,
         modelId: activePose2dModel,
         modelPath,
+        detectorModelId: detectorPath ? activeDetectorModel : null,
         detectorPath,
         imagePath: imgPath,
         maxEdge: resizeInput ? extractMaxEdge : 0,
@@ -734,6 +740,15 @@ export default function ExtractPage() {
                     checked={renderOpts.showFace}
                     onChange={(_e, data) => setRenderOpts((o) => ({ ...o, showFace: data.checked === true }))}
                   />
+                  {hasNativePose ? (
+                    <Checkbox
+                      label={t("extract.opt_native")}
+                      checked={renderOpts.skeletonStyle !== "openpose"}
+                      onChange={(_e, data) =>
+                        setRenderOpts((o) => ({ ...o, skeletonStyle: data.checked ? "native" : "openpose" }))
+                      }
+                    />
+                  ) : null}
                 </div>
                 <div className="extract-options__row">
                   <Checkbox

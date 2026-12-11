@@ -231,6 +231,8 @@ export interface ExtractApi {
     runtimeDll: string;
     modelId: string;
     modelPath: string;
+    /** 检测器 ID：决定 Rust 侧按 RF-DETR 还是 YOLOX 解码。 */
+    detectorModelId?: string | null;
     detectorPath: string | null;
     imagePath: string;
     maxEdge: number;

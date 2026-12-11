@@ -15,6 +15,12 @@ export interface Keypoint3D {
   score: number;
 }
 
+/** 姿势模型的原生点位表：`format` 为格式名，`keypoints` 为该格式的全部点位（原图坐标）。 */
+export interface NativePose {
+  format: "sapiens2" | (string & {});
+  keypoints: Keypoint2D[];
+}
+
 export interface DetectedPerson2D {
   bbox: [number, number, number, number];
   score: number;
@@ -26,6 +32,8 @@ export interface DetectedPerson2D {
   rightHand: Keypoint2D[];
   /** 人脸 68 点（若模型不支持人脸则为空数组）。 */
   face: Keypoint2D[];
+  /** 模型原生的全部点位；目前只有 Sapiens2 姿势提供，其余模型为空。 */
+  native?: NativePose | null;
 }
 
 /** 严格对应 `openpose-lift.mjs` 的 `WORLD_KEYPOINT_NAMES` 键集合，用于直驱 3D 人偶。 */
@@ -99,6 +107,8 @@ export interface OpenPoseRenderOptions {
   scoreThreshold: number;
   /** 可选：仅渲染数组内下标的人物，空数组表示一个都不画；不传或 null 表示渲染全部。 */
   selectedPeople?: readonly number[] | null;
+  /** 可选：带原生点位的人物（Sapiens2）按哪种骨架画；发往 3D 人偶始终走换算好的 OpenPose 点位，不受此项影响。 */
+  skeletonStyle?: "native" | "openpose";
 }
 
 export const DEFAULT_OPENPOSE_RENDER_OPTIONS: OpenPoseRenderOptions = {
@@ -108,6 +118,7 @@ export const DEFAULT_OPENPOSE_RENDER_OPTIONS: OpenPoseRenderOptions = {
   overlaySource: false,
   scoreThreshold: 0.3,
   selectedPeople: null,
+  skeletonStyle: "native",
 };
 
 /** 标准 OpenPose 18 点肢体连线（0-based）。 */

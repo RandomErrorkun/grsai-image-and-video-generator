@@ -10,13 +10,22 @@ import { useSyncExternalStore } from "react";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   LOCAL_MODELS,
+  localModelFiles,
   localModelSpec,
+  mergeModelFileStatus,
+  modelFileId,
+  modelIdOf,
   requiredAssetIds,
   resolveModelDownloadUrl,
   type LocalModelSpec,
 } from "../core/localModels";
 import { platform } from "../platform";
-import type { LocalModelDownloadProgress, LocalModelInspectResult, LocalModelVerifyStatus } from "../platform/types";
+import type {
+  LocalModelDownloadProgress,
+  LocalModelInspectRequest,
+  LocalModelInspectResult,
+  LocalModelVerifyStatus,
+} from "../platform/types";
 import { cfg } from "./config";
 
 export interface LocalModelEntryState {
@@ -67,13 +76,15 @@ function bindProgress(): void {
   if (progressBound) return;
   progressBound = true;
   platform.localModels.onProgress((progress) => {
-    const prev = entries[progress.id] ?? { ...DEFAULT_ENTRY };
+    // 多文件模型的进度事件带 `模型ID#序号`，这里统一归并到模型本身
+    const modelId = modelIdOf(progress.id);
+    const prev = entries[modelId] ?? { ...DEFAULT_ENTRY };
     const isActive = progress.stage === "downloading" || progress.stage === "extracting";
     // 下载阶段刚结束时立刻切入 verifying 态，避免大文件算 SHA-256 期间短暂回落成可点击的「下载」按钮
     const nextVerifying = progress.stage === "done" ? true : isActive ? false : false;
     entries = {
       ...entries,
-      [progress.id]: {
+      [modelId]: {
         ...prev,
         downloading: isActive,
         verifying: nextVerifying,
@@ -91,9 +102,51 @@ export function modelsRootDir(): string {
   return platform.paths.join(platform.dataDir, "models");
 }
 
-export function modelFilePath(spec: LocalModelSpec): string {
-  const segments = spec.relativePath.split("/").filter(Boolean);
+function modelPathFor(relativePath: string): string {
+  const segments = relativePath.split("/").filter(Boolean);
   return platform.paths.join(modelsRootDir(), ...segments);
+}
+
+export function modelFilePath(spec: LocalModelSpec): string {
+  return modelPathFor(spec.relativePath);
+}
+
+/** 一个模型的全部文件对应的检查条目（逐文件核对存在性与 SHA-256）。 */
+function modelInspectItems(
+  spec: LocalModelSpec,
+  mirror: string,
+  verifyOnline: boolean,
+): LocalModelInspectRequest[] {
+  return localModelFiles(spec).map((file, index) => ({
+    id: modelFileId(spec.id, index),
+    path: modelPathFor(file.relativePath),
+    url: resolveModelDownloadUrl(spec, mirror, file.hfPath),
+    isHf: spec.source === "huggingface",
+    verifyOnline,
+  }));
+}
+
+/** 把一批检查结果按模型归并写入状态：模型状态由它全部文件的状态合成。 */
+function applyInspectResults(
+  results: readonly LocalModelInspectResult[],
+  extra: Partial<LocalModelEntryState> = {},
+): void {
+  const rows = new Map(results.map((row) => [row.id, row]));
+  const next = { ...entries };
+  for (const spec of LOCAL_MODELS) {
+    const checks = localModelFiles(spec).map((_file, index) => rows.get(modelFileId(spec.id, index)));
+    if (!checks.some(Boolean)) continue;
+    const prev = next[spec.id] ?? { ...DEFAULT_ENTRY };
+    next[spec.id] = {
+      ...prev,
+      ...extra,
+      status: mergeModelFileStatus(checks.map((check) => check?.status ?? "missing")) as LocalModelVerifyStatus,
+      sizeBytes: checks.reduce((sum, check) => sum + (check?.sizeBytes ?? 0), 0),
+      localSha256: checks[0]?.localSha256 ?? null,
+      remoteSha256: checks[0]?.remoteSha256 ?? null,
+    };
+  }
+  entries = next;
 }
 
 export function modelFilePathById(id: string): string | null {
@@ -112,26 +165,9 @@ export async function refreshLocalModels(options: { verifyOnline?: boolean; mirr
   refreshing = true;
   notify();
   try {
-    const items = LOCAL_MODELS.map((spec) => ({
-      id: spec.id,
-      path: modelFilePath(spec),
-      url: resolveModelDownloadUrl(spec, mirror),
-      isHf: spec.source === "huggingface",
-      verifyOnline,
-    }));
+    const items = LOCAL_MODELS.flatMap((spec) => modelInspectItems(spec, mirror, verifyOnline));
     const results: LocalModelInspectResult[] = await platform.localModels.inspectBatch(items);
-    const next = { ...entries };
-    for (const row of results) {
-      const prev = next[row.id] ?? { ...DEFAULT_ENTRY };
-      next[row.id] = {
-        ...prev,
-        status: row.status,
-        sizeBytes: row.sizeBytes,
-        localSha256: row.localSha256,
-        remoteSha256: row.remoteSha256,
-      };
-    }
-    entries = next;
+    applyInspectResults(results);
   } finally {
     refreshing = false;
     notify();
@@ -174,31 +210,10 @@ export async function refreshSingleModel(
   notify();
 
   try {
-    const results: LocalModelInspectResult[] = await platform.localModels.inspectBatch([
-      {
-        id: spec.id,
-        path: modelFilePath(spec),
-        url: resolveModelDownloadUrl(spec, mirror),
-        isHf: spec.source === "huggingface",
-        verifyOnline,
-      },
-    ]);
-    const row = results[0];
-    if (row) {
-      const prev = entries[row.id] ?? { ...DEFAULT_ENTRY };
-      entries = {
-        ...entries,
-        [row.id]: {
-          ...prev,
-          status: row.status,
-          sizeBytes: row.sizeBytes,
-          localSha256: row.localSha256,
-          remoteSha256: row.remoteSha256,
-          downloading: false,
-          verifying: false,
-        },
-      };
-    }
+    const results: LocalModelInspectResult[] = await platform.localModels.inspectBatch(
+      modelInspectItems(spec, mirror, verifyOnline),
+    );
+    applyInspectResults(results, { downloading: false, verifying: false });
   } finally {
     const cur = entries[id];
     if (cur && cur.verifying) {
@@ -222,8 +237,6 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
     mirrorOverride !== undefined
       ? mirrorOverride
       : String(cfg.get("hf_mirror_url", DEFAULT_CONFIG.hf_mirror_url) ?? "");
-  const url = resolveModelDownloadUrl(spec, mirror);
-  const destPath = modelFilePath(spec);
 
   entries = {
     ...entries,
@@ -241,12 +254,15 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
 
   let succeeded = false;
   try {
-    await platform.localModels.downloadFile({
-      id,
-      url,
-      destPath,
-      zipEntry: spec.zipEntry ?? null,
-    });
+    // 多文件模型按顺序逐个下载（图在前、外部权重在后）
+    for (const [index, file] of localModelFiles(spec).entries()) {
+      await platform.localModels.downloadFile({
+        id: modelFileId(id, index),
+        url: resolveModelDownloadUrl(spec, mirror, file.hfPath),
+        destPath: modelPathFor(file.relativePath),
+        zipEntry: spec.zipEntry ?? null,
+      });
+    }
     succeeded = true;
   } finally {
     if (succeeded) {
@@ -273,18 +289,25 @@ export async function downloadModelWithDeps(
 }
 
 export async function cancelModelDownload(id: string): Promise<void> {
-  await platform.localModels.cancelDownload(id);
+  const spec = localModelSpec(id);
+  const fileCount = spec ? localModelFiles(spec).length : 1;
+  for (let index = 0; index < fileCount; index += 1) {
+    await platform.localModels.cancelDownload(modelFileId(id, index));
+  }
 }
 
 export async function deleteLocalModel(id: string): Promise<void> {
-  const path = modelFilePathById(id);
-  if (!path) return;
-  if (await platform.fs.exists(path)) {
-    await platform.fs.remove(path);
-  }
-  const partPath = `${path}.part`;
-  if (await platform.fs.exists(partPath)) {
-    await platform.fs.remove(partPath);
+  const spec = localModelSpec(id);
+  if (!spec) return;
+  for (const file of localModelFiles(spec)) {
+    const path = modelPathFor(file.relativePath);
+    if (await platform.fs.exists(path)) {
+      await platform.fs.remove(path);
+    }
+    const partPath = `${path}.part`;
+    if (await platform.fs.exists(partPath)) {
+      await platform.fs.remove(partPath);
+    }
   }
   await refreshLocalModels({ verifyOnline: false });
 }

@@ -10,6 +10,14 @@ import {
   type Keypoint2D,
   type OpenPoseRenderOptions,
 } from "../core/extractTypes";
+import {
+  SAPIENS2_FACE_START,
+  SAPIENS2_KEYPOINT_COLORS,
+  SAPIENS2_LEFT_HAND,
+  SAPIENS2_RIGHT_HAND,
+  SAPIENS2_SKELETON,
+  SAPIENS2_SKELETON_COLORS,
+} from "../core/sapiensKeypoints";
 
 function hslColor(hueDeg: number): string {
   return `hsl(${Math.round(hueDeg % 360)} 95% 55%)`;
@@ -91,6 +99,61 @@ function drawFace(
   ctx.restore();
 }
 
+/** 点位归属：手、脸或身体。 */
+type NativePart = "body" | "hand" | "face";
+
+function nativePart(id: number): NativePart {
+  if (id >= SAPIENS2_RIGHT_HAND[0] && id <= SAPIENS2_LEFT_HAND[1]) return "hand";
+  return id >= SAPIENS2_FACE_START ? "face" : "body";
+}
+
+function nativePartEnabled(part: NativePart, options: OpenPoseRenderOptions): boolean {
+  if (part === "hand") return options.showHands;
+  if (part === "face") return options.showFace;
+  return options.showBody;
+}
+
+/** Sapiens2 原生 308 点骨架：按官方连线与配色渲染，手与脸的开关沿用 OpenPose 一侧的设置。 */
+function drawNativePose(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly Keypoint2D[],
+  options: OpenPoseRenderOptions,
+  stickHalfWidth: number,
+  jointRadius: number,
+  handStroke: number,
+  handDot: number,
+  faceDot: number,
+): void {
+  const threshold = options.scoreThreshold;
+  ctx.save();
+  ctx.lineCap = "round";
+  for (let i = 0; i < SAPIENS2_SKELETON.length; i += 1) {
+    const [u, v] = SAPIENS2_SKELETON[i];
+    const a = pts[u];
+    const b = pts[v];
+    if (!a || !b || a.score < threshold || b.score < threshold) continue;
+    const part = nativePart(u);
+    if (!nativePartEnabled(part, options)) continue;
+    ctx.strokeStyle = SAPIENS2_SKELETON_COLORS[i % SAPIENS2_SKELETON_COLORS.length];
+    ctx.lineWidth = part === "body" ? stickHalfWidth * 2 : handStroke;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  for (let i = 0; i < pts.length; i += 1) {
+    const pt = pts[i];
+    if (!pt || pt.score < threshold) continue;
+    const part = nativePart(i);
+    if (!nativePartEnabled(part, options)) continue;
+    ctx.fillStyle = SAPIENS2_KEYPOINT_COLORS[i % SAPIENS2_KEYPOINT_COLORS.length];
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, part === "body" ? jointRadius : part === "hand" ? handDot : faceDot, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 /** 将检测到的多人关键点渲染到指定 Canvas 上。 */
 export function renderOpenPoseCanvas(
   canvas: HTMLCanvasElement,
@@ -133,8 +196,25 @@ export function renderOpenPoseCanvas(
   for (let personIdx = 0; personIdx < people.length; personIdx += 1) {
     if (selectedSet && !selectedSet.has(personIdx)) continue;
     const person = people[personIdx];
+    // 带原生点位的人物按原生骨架画，其余人物（或用户切到 OpenPose 样式时）走下面的 OpenPose 画法
+    const nativeKeypoints =
+      options.skeletonStyle !== "openpose" && person.native?.format === "sapiens2"
+        ? person.native.keypoints
+        : null;
+    if (nativeKeypoints) {
+      drawNativePose(
+        ctx,
+        nativeKeypoints,
+        options,
+        stickHalfWidth,
+        jointRadius,
+        handStroke,
+        handDot,
+        faceDot,
+      );
+    }
 
-    if (options.showBody && person.body.length >= 14) {
+    if (!nativeKeypoints && options.showBody && person.body.length >= 14) {
       for (let i = 0; i < OPENPOSE_BODY_LIMBS.length; i += 1) {
         const [u, v] = OPENPOSE_BODY_LIMBS[i];
         const a = person.body[u];
@@ -159,12 +239,12 @@ export function renderOpenPoseCanvas(
       }
     }
 
-    if (options.showHands) {
+    if (!nativeKeypoints && options.showHands) {
       drawHand(ctx, person.leftHand, options.scoreThreshold, handStroke, handDot);
       drawHand(ctx, person.rightHand, options.scoreThreshold, handStroke, handDot);
     }
 
-    if (options.showFace) {
+    if (!nativeKeypoints && options.showFace) {
       drawFace(ctx, person.face, options.scoreThreshold, faceDot);
     }
 

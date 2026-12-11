@@ -42,6 +42,7 @@ import { buildModelsListRequest, parseModelsListResponse } from "../core/comicPl
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   LOCAL_MODELS,
+  localModelFiles,
   localModelsByCategory,
   normalizeExecutionProvider,
   resolveModelDownloadUrl,
@@ -471,6 +472,8 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
   };
 
   const startModelDownload = async (spec: LocalModelSpec) => {
+    // 手动下载的型号不提供应用内下载
+    if (spec.manualDownload) return;
     const mirror = activeSub === "local_models" ? subDraft.hf_mirror_url : draft.hf_mirror_url;
     const detector = activeSub === "local_models" ? subDraft.extract_detector_model : draft.extract_detector_model;
     try {
@@ -1253,7 +1256,6 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                         : status === "hash_mismatch"
                           ? "model-badge model-badge--warn"
                           : "model-badge model-badge--missing";
-                  const downloadUrl = resolveModelDownloadUrl(spec, subDraft.hf_mirror_url);
                   return (
                     <div key={spec.id} className="settings-model-row">
                       <div className="settings-model-row__main">
@@ -1265,19 +1267,24 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                         </div>
                         <div className="settings-model-row__desc">{t(spec.descriptionKey)}</div>
                         <div className="settings-model-row__path">{`models/${spec.relativePath}`}</div>
-                        <div className="settings-model-row__url-line">
-                          <span className="settings-model-row__url" title={downloadUrl}>{downloadUrl}</span>
-                          <Tooltip content={t("settings.models.copy_url")} relationship="label">
-                            <Button
-                              size="small"
-                              appearance="subtle"
-                              className="settings-model-row__copy-btn"
-                              icon={<Copy20Regular />}
-                              aria-label={t("settings.models.copy_url")}
-                              onClick={() => runAsync(copyDownloadUrl(downloadUrl))}
-                            />
-                          </Tooltip>
-                        </div>
+                        {localModelFiles(spec).map((file) => {
+                          const fileUrl = resolveModelDownloadUrl(spec, subDraft.hf_mirror_url, file.hfPath);
+                          return (
+                            <div key={file.relativePath} className="settings-model-row__url-line">
+                              <span className="settings-model-row__url" title={fileUrl}>{fileUrl}</span>
+                              <Tooltip content={t("settings.models.copy_url")} relationship="label">
+                                <Button
+                                  size="small"
+                                  appearance="subtle"
+                                  className="settings-model-row__copy-btn"
+                                  icon={<Copy20Regular />}
+                                  aria-label={t("settings.models.copy_url")}
+                                  onClick={() => runAsync(copyDownloadUrl(fileUrl))}
+                                />
+                              </Tooltip>
+                            </div>
+                          );
+                        })}
                         {downloading || verifying ? (
                           <div className="settings-model-row__progress">
                             <ProgressBar value={verifying ? undefined : ratio} />
@@ -1314,16 +1321,22 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                           </Button>
                         ) : (
                           <>
-                            <Button
-                              size="small"
-                              appearance={status === "missing" || status === "hash_mismatch" ? "primary" : "subtle"}
-                              icon={<ArrowDownload20Regular />}
-                              onClick={() => runAsync(startModelDownload(spec))}
-                            >
-                              {status === "missing"
-                                ? t("settings.models.download")
-                                : t("settings.models.redownload")}
-                            </Button>
+                            {spec.manualDownload ? (
+                              status === "missing" ? (
+                                <span className="settings-model-row__manual">{t("settings.models.manual_hint")}</span>
+                              ) : null
+                            ) : (
+                              <Button
+                                size="small"
+                                appearance={status === "missing" || status === "hash_mismatch" ? "primary" : "subtle"}
+                                icon={<ArrowDownload20Regular />}
+                                onClick={() => runAsync(startModelDownload(spec))}
+                              >
+                                {status === "missing"
+                                  ? t("settings.models.download")
+                                  : t("settings.models.redownload")}
+                              </Button>
+                            )}
                             {status !== "missing" ? (
                               <Button
                                 size="small"
