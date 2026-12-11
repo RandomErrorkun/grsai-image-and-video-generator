@@ -97,7 +97,7 @@ export interface OpenPoseRenderOptions {
   showFace: boolean;
   overlaySource: boolean;
   scoreThreshold: number;
-  /** 可选：仅渲染指定下标的人物；不传或空表示渲染全部。 */
+  /** 可选：仅渲染数组内下标的人物，空数组表示一个都不画；不传或 null 表示渲染全部。 */
   selectedPeople?: readonly number[] | null;
 }
 

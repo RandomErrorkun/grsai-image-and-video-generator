@@ -127,10 +127,8 @@ export function renderOpenPoseCanvas(
   const handDot = Math.max(1.5, 2.2 * scale);
   const faceDot = Math.max(1.2, 1.8 * scale);
 
-  const selectedSet =
-    options.selectedPeople && options.selectedPeople.length > 0
-      ? new Set(options.selectedPeople)
-      : null;
+  // 传了数组就只画其中的人（空数组一个都不画）；null 表示全部
+  const selectedSet = options.selectedPeople ? new Set(options.selectedPeople) : null;
 
   for (let personIdx = 0; personIdx < people.length; personIdx += 1) {
     if (selectedSet && !selectedSet.has(personIdx)) continue;

@@ -730,6 +730,7 @@
   "extract.model_missing_msg": "尚未安装所需组件：{models}。请前往「设置 -> 提取相关」下载，或手动放入 models/ 目录。",
   "extract.no_source_warning": "请先选择或粘贴一张输入图片。",
   "extract.no_result_warning": "当前视图尚无已提取的结果图。",
+  "extract.none_selected_warning": "当前没有可输出的姿势：结果为空，或已全部取消勾选。",
   "extract.no_pose_to_apply": "请先执行「提取 3D 姿势」或「提取 2D 姿势」。",
   "extract.failed_title": "提取失败",
   "extract.depth_done": "深度图提取完成，耗时 {ms} ms（{device}）。",

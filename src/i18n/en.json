@@ -730,6 +730,7 @@
   "extract.model_missing_msg": "Missing required files: {models}. Please download them in Settings -> Extraction & Models or place them under models/.",
   "extract.no_source_warning": "Please select or paste a source image first.",
   "extract.no_result_warning": "No extracted image available in the current view yet.",
+  "extract.none_selected_warning": "No pose to output: the result is empty or every person is unchecked.",
   "extract.no_pose_to_apply": "Please run 3D Pose or 2D Pose extraction first.",
   "extract.failed_title": "Extraction Failed",
   "extract.depth_done": "Depth map extracted in {ms} ms ({device}).",

@@ -26,6 +26,12 @@ import { SegmentedHeader } from "../components/SegmentedHeader";
 import { DEFAULT_CONFIG } from "../core/config";
 import type { PoseAssignTarget } from "../core/poseAssign";
 import {
+  EMPTY_PEOPLE_SELECTION,
+  type PeopleSelection,
+  resolveCheckedPeople,
+  toggleCheckedPerson,
+} from "../core/peopleSelection";
+import {
   DEFAULT_OPENPOSE_RENDER_OPTIONS,
   type DepthExtractResult,
   type DetectedPerson2D,
@@ -194,7 +200,8 @@ export default function ExtractPage() {
 
   const [renderOpts, setRenderOpts] = useState<OpenPoseRenderOptions>({ ...DEFAULT_OPENPOSE_RENDER_OPTIONS });
   const [showBadges, setShowBadges] = useState(false);
-  const [selectedPeople, setSelectedPeople] = useState<number[]>([]);
+  // 勾选列表显式记录并绑定到它所属的提取结果：全部取消勾选就是空列表，预览里一个骨架都不画
+  const [peopleSelection, setPeopleSelection] = useState<PeopleSelection>(EMPTY_PEOPLE_SELECTION);
   // 姿势落到哪个人偶不在这里决定：「应用到 3D 姿势」会带着勾选结果打开姿势工坊的指派对话框
 
   const activePosePeople: readonly DetectedPerson2D[] = useMemo(() => {
@@ -202,6 +209,11 @@ export default function ExtractPage() {
     if (previewTab === "pose2d" && pose2dResult) return pose2dResult.people;
     return [];
   }, [previewTab, pose2dResult, pose3dResult]);
+
+  const selectedPeople = useMemo(
+    () => resolveCheckedPeople(peopleSelection, activePosePeople),
+    [peopleSelection, activePosePeople],
+  );
 
   const activePoseDims = useMemo(() => {
     if (previewTab === "pose3d" && pose3dResult) return { w: pose3dResult.width, h: pose3dResult.height };
@@ -217,7 +229,6 @@ export default function ExtractPage() {
         setDepthResult(null);
         setPose2dResult(null);
         setPose3dResult(null);
-        setSelectedPeople([]);
         setPreviewTab("source");
       }
       return next;
@@ -338,12 +349,12 @@ export default function ExtractPage() {
         saveResizedToInput,
       });
       setPose2dResult(res);
-      setSelectedPeople([]);
       setLastMeta({ provider: res.provider, elapsedMs: res.elapsedMs });
       setPreviewTab("pose2d");
       if (saveExtractToInput && res.width > 0 && res.height > 0) {
+        // 归档的是刚出炉的完整提取结果，不受勾选影响
         const offscreen = document.createElement("canvas");
-        renderOpenPoseCanvas(offscreen, res.width, res.height, res.people, { ...renderOpts, selectedPeople: [] }, sourceImgRef.current, false);
+        renderOpenPoseCanvas(offscreen, res.width, res.height, res.people, { ...renderOpts, selectedPeople: null }, sourceImgRef.current, false);
         const bytes = await canvasToPngBytes(offscreen);
         await platform.extract.saveDatedImage("pose2d", bytes, "png").catch(() => {});
       }
@@ -382,12 +393,12 @@ export default function ExtractPage() {
         saveResizedToInput,
       });
       setPose3dResult(res);
-      setSelectedPeople([]);
       setLastMeta({ provider: res.provider, elapsedMs: res.elapsedMs });
       setPreviewTab("pose3d");
       if (saveExtractToInput && res.width > 0 && res.height > 0) {
+        // 归档的是刚出炉的完整提取结果，不受勾选影响
         const offscreen = document.createElement("canvas");
-        renderOpenPoseCanvas(offscreen, res.width, res.height, res.people, { ...renderOpts, selectedPeople: [] }, sourceImgRef.current, false);
+        renderOpenPoseCanvas(offscreen, res.width, res.height, res.people, { ...renderOpts, selectedPeople: null }, sourceImgRef.current, false);
         const bytes = await canvasToPngBytes(offscreen);
         await platform.extract.saveDatedImage("pose3d", bytes, "png").catch(() => {});
       }
@@ -438,6 +449,14 @@ export default function ExtractPage() {
     return null;
   };
 
+  /** 一个姿势都没勾选时拦住输出：复制、保存、发往参考图区都不该送出一张空图。 */
+  const noneSelected = (): boolean => {
+    if (previewTab !== "pose2d" && previewTab !== "pose3d") return false;
+    if (selectedPeople.length > 0) return false;
+    notice("warning", t("common.warning"), t("extract.none_selected_warning"));
+    return true;
+  };
+
   /** 灯箱大图预览：默认纯内存打开，不向 input/ 写临时文件。 */
   const openCurrentInLightbox = async () => {
     if (previewTab === "source") {
@@ -460,6 +479,7 @@ export default function ExtractPage() {
 
   /** 复制图片到剪贴板：全程纯内存，不向 input/ 写临时文件。 */
   const copyCurrentImage = async () => {
+    if (noneSelected()) return;
     let canvas: HTMLCanvasElement | null = null;
     if (previewTab === "pose2d" || previewTab === "pose3d") {
       canvas = renderCurrentPoseOffscreen();
@@ -498,6 +518,7 @@ export default function ExtractPage() {
 
   /** 直接保存到用户配置的输出目录，不经过 input/。 */
   const saveCurrentToOutput = async () => {
+    if (noneSelected()) return;
     const outDir = String(resolveOutputFolder(cfg.get("output_folder", DEFAULT_CONFIG.output_folder)));
     await platform.fs.makeDirs(outDir);
     if (previewTab === "source") {
@@ -532,6 +553,7 @@ export default function ExtractPage() {
   };
 
   const sendCurrentToTarget = async (target: PoseTransferTarget) => {
+    if (noneSelected()) return;
     const path = await materializePathForTransfer();
     if (!path) {
       notice("warning", t("common.warning"), t("extract.no_result_warning"));
@@ -554,7 +576,7 @@ export default function ExtractPage() {
     // 全部人物原样带过去（编号与预览一致），勾选结果作为指派对话框的初始目标：勾选的依次套用，未勾选的不应用
     let rank = 0;
     const targets: PoseAssignTarget[] = source.people.map((_person, i) => {
-      const selected = selectedPeople.length === 0 || selectedPeople.includes(i);
+      const selected = selectedPeople.includes(i);
       return selected ? rank++ : "skip";
     });
     const preview = {
@@ -574,9 +596,7 @@ export default function ExtractPage() {
   };
 
   const togglePerson = (index: number) => {
-    setSelectedPeople((prev) =>
-      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index].sort((a, b) => a - b),
-    );
+    setPeopleSelection((prev) => toggleCheckedPerson(prev, activePosePeople, index));
   };
 
   const hasCurrentResult =
@@ -750,7 +770,7 @@ export default function ExtractPage() {
                           key={idx}
                           size="medium"
                           label={`#${idx + 1}`}
-                          checked={selectedPeople.length === 0 || selectedPeople.includes(idx)}
+                          checked={selectedPeople.includes(idx)}
                           onChange={() => togglePerson(idx)}
                         />
                       ))}
