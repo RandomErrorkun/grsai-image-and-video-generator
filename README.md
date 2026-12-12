@@ -72,7 +72,7 @@
     └── pointmap_0.4b_fp32.onnx + .onnx.data  # Meta Sapiens2 逐像素 3D 深度（另有 0.8b / 1b / 5b_int8，需配合 detectors 与 2D 姿势模型）
 ```
 
-> **显存提示**：Sapiens2 系列在 DirectML 上的单个会话占用远大于模型文件体积（0.4B 姿势约 3.4 GB、0.4B pointmap 约 7.5 GB 显存）。应用同一时刻只保留一个大模型会话，保存设置更换提取模型或计算设备后会自动释放旧会话；显存不够时自动改用 CPU（速度会明显变慢）。`pointmap_5b_int8` 只走 CPU。
+> **显存提示**：Sapiens2 系列在 DirectML 上的单个会话占用远大于模型文件体积（0.4B 姿势约 3.4 GB、0.4B pointmap 约 7.5 GB 显存）。应用在每段推理（检测器、2D 姿势、pointmap、深度图）结束后立即释放会话，不常驻显存；保存设置更换提取模型或计算设备时也会释放。显存不够时自动改用 CPU（速度会明显变慢）。`pointmap_5b_int8` 只走 CPU。
 
 ### 手动下载官方直链对照表
 

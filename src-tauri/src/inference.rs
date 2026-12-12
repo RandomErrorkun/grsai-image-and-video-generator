@@ -355,8 +355,6 @@ pub fn enumerate_gpu_adapters_sync() -> Vec<GpuAdapterInfo> {
 struct CachedSession {
     session: Session,
     provider: String,
-    /// Sapiens2 系列的大模型：单个会话就占数 GB 显存（内存），同一时刻只留一个。
-    large: bool,
 }
 
 #[derive(Default)]
@@ -419,13 +417,8 @@ impl EngineInner {
         let key = (model_key, norm_ep.to_string(), effective_dev);
 
         if !self.sessions.contains_key(&key) {
-            // 先腾后建：最久没用的会话先释放，免得新旧会话同时占着显存把峰值顶上去。
-            // Sapiens2 系列 0.4B 的单个会话在 DirectML 上实测就占约 4 GB（约为权重的两倍多），
-            // 姿势与 pointmap 同时驻留会吃光 8 GB 显卡，所以大模型加载前先放掉别的大模型会话
-            if dml_patch {
-                self.sessions.retain(|_, cached| !cached.large);
-                self.lru.retain(|cached_key| self.sessions.contains_key(cached_key));
-            } else if self.lru.len() >= MAX_CACHED_SESSIONS {
+            // 先腾后建：最久没用的会话先释放，免得新旧会话同时占着显存把峰值顶上去
+            if self.lru.len() >= MAX_CACHED_SESSIONS {
                 if let Some(oldest) = self.lru.pop_front() {
                     self.sessions.remove(&oldest);
                 }
@@ -457,6 +450,29 @@ impl EngineInner {
         self.lru.clear();
         // 释放会话（例如用户换了计算设备）之后，给 DirectML 重新尝试的机会
         self.dml_broken.clear();
+    }
+}
+
+/// 作用域结束时放掉指定模型的会话。模型加载并不慢，而常驻的显存会挤占用户的其他程序，
+/// 所以每段推理（检测器、2D 姿势、pointmap……）用完就放；`?` 提前返回或 panic 也不漏。
+struct ReleaseSessions<'a> {
+    state: &'a InferenceState,
+    model_key: String,
+}
+
+impl Drop for ReleaseSessions<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.inner.lock() {
+            guard.sessions.retain(|key, _| key.0 != self.model_key);
+            guard.lru.retain(|key| key.0 != self.model_key);
+        }
+    }
+}
+
+fn release_sessions_on_exit<'a>(state: &'a InferenceState, model_path: &Path) -> ReleaseSessions<'a> {
+    ReleaseSessions {
+        state,
+        model_key: model_path.to_string_lossy().to_string(),
     }
 }
 
@@ -527,7 +543,6 @@ fn build_session(
             return Ok(CachedSession {
                 session,
                 provider: gpu_display_label(gpu_device_id),
-                large: dml_patch,
             });
         }
     }
@@ -543,7 +558,6 @@ fn build_session(
     Ok(CachedSession {
         session: cpu_session,
         provider: "CPU".to_string(),
-        large: dml_patch,
     })
 }
 
@@ -672,6 +686,7 @@ fn run_depth_pipeline(
     save_resized_to_input: bool,
     save_extract_to_input: bool,
 ) -> Result<DepthExtractResult, String> {
+    let _release = release_sessions_on_exit(state, model_path);
     let t0 = Instant::now();
     let (rgb, resized_input) =
         load_and_prepare_image(image_path, max_edge, Some(data_dir), save_resized_to_input)?;
@@ -1192,6 +1207,7 @@ fn run_person_detector(
     ep_mode: &str,
     gpu_device_id: u32,
 ) -> Result<DetectorOutput, String> {
+    let _release = release_sessions_on_exit(state, detector_path);
     if is_rfdetr_detector(detector_id) {
         run_rfdetr_detector(state, runtime_dll, detector_path, rgb, ep_mode, gpu_device_id)
     } else {
@@ -1215,6 +1231,7 @@ fn run_sapiens2_pose(
     ep_mode: &str,
     gpu_device_id: u32,
 ) -> Result<(Vec<DetectedPerson2D>, String), String> {
+    let _release = release_sessions_on_exit(state, model_path);
     // int8 量化版只适合 CPU
     let ep_mode = if is_cpu_only(model_id) { "cpu" } else { ep_mode };
     let (in_h, in_w) = {
@@ -1531,6 +1548,7 @@ fn run_pose2d_pipeline(
         });
     }
 
+    let _release = release_sessions_on_exit(state, model_path);
     // DWPose 两阶段：人体检测 + dw-ll_ucoco_384 SimCC 133 点
     let detection = run_person_detector(state, runtime_dll, det_id, det_path, &rgb, ep_mode, gpu_device_id)?;
 
@@ -1583,6 +1601,7 @@ fn run_yolo11_pose(
     gpu_device_id: u32,
     t0: Instant,
 ) -> Result<Pose2DExtractResult, String> {
+    let _release = release_sessions_on_exit(state, model_path);
     // 输入尺寸以模型为准（官方导出为 640×640，unileon-robotics 导出为 480×640），不能写死正方形
     let (in_h, in_w) = {
         let mut guard = state
@@ -1829,6 +1848,7 @@ fn run_pose3d_pipeline(
             save_resized_to_input,
         );
     }
+    let _release = release_sessions_on_exit(state, model_path);
 
     let t0 = Instant::now();
     let (rgb, resized_input) =
@@ -2010,6 +2030,7 @@ fn run_topdown_pose_people(
             })
             .collect();
     }
+    let _release = release_sessions_on_exit(state, pose2d_path);
     boxes
         .iter()
         .map(|bbox| {
@@ -2039,6 +2060,7 @@ fn run_pointmap_pipeline(
     gpu_device_id: u32,
     save_resized_to_input: bool,
 ) -> Result<Pose3DExtractResult, String> {
+    let _release = release_sessions_on_exit(state, model_path);
     let t0 = Instant::now();
     let (rgb, resized_input) =
         load_and_prepare_image(image_path, max_edge, Some(data_dir), save_resized_to_input)?;
@@ -2487,6 +2509,8 @@ mod tests {
             println!("Pointmap smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
             assert!(res.detector_fallback && res.people.is_empty());
         }
+        // 每段推理用完就放：跑完这些管线后缓存里不应剩下任何会话
+        assert!(state.inner.lock().unwrap().sessions.is_empty());
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

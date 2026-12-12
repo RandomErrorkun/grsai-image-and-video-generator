@@ -13,7 +13,7 @@ All notable changes to **Grsai Image and Video Generator** are documented in thi
 
 ### Changed
 - Sessions are dispatched by model id, so the detector and pose model are chosen independently.
-- Session cache keeps at most one large Sapiens2 session at a time and frees the oldest session before building a new one. Saving settings releases inference sessions whenever an extraction model or the compute device changes, so old models no longer stay in VRAM.
+- Each inference stage (detector, 2D pose, pointmap, depth) releases its session as soon as it finishes, so models no longer stay in VRAM between runs. Saving settings also releases sessions whenever an extraction model or the compute device changes.
 - When the detector finds nobody and the whole-image fallback yields no confident keypoints, the result reports 0 people instead of a made-up skeleton.
 
 ### Fixed
