@@ -1,16 +1,14 @@
 /**
  * 提取结果 → 人偶站位（纯逻辑）：把照片里各人的左右、远近与大小关系换算成人偶的站位变换。
- * 只有 2D 人体框时按透视规律估算（画面里越大越近）；pointmap 后端带米制相机坐标时直接换算。
+ * 只有 2D 人体框时按「人人等高」的透视规律还原（画面里越大越近）；pointmap 后端带米制相机坐标时直接换算。
  * 人偶场景以分米建模（内置人体 rest 姿势约 17 单位高），米制量一律乘 `UNITS_PER_METER` 再下发。
  */
 import type { PoseTransform } from "./poseStorage";
 
 /** 人偶场景单位与米的换算：MakeHuman 人体以分米建模，1 米 = 10 单位。 */
 export const UNITS_PER_METER = 10;
-/** 前排的人落到画面左右边缘时离画面中轴的横向距离（米）。 */
-const EDGE_SPREAD = 2.2;
-/** 只有 2D 人体框时假定照片里的前排离镜头这么远（米）：画面里只有前排一半高的人站到两倍远处。 */
-const PHOTO_DISTANCE = 3;
+/** 人偶身高（米）：rest 姿势约 17 单位。 */
+const MANNEQUIN_HEIGHT = 1.7;
 /** 拍摄镜头固定离取景目标 45 单位，合 4.5 米；最近的人最多站到离镜头 1 米处。 */
 const CAPTURE_DISTANCE = 4.5;
 const NEAREST_LIMIT = 3.5;
@@ -68,24 +66,24 @@ export function planPoseLayout(
     const [x1, y1, x2, y2] = person.bbox ?? [];
     if (![x1, y1, x2, y2].every((value) => typeof value === "number" && Number.isFinite(value))) return null;
     if (!(x2 > x1) || !(y2 > y1)) return null;
-    // 画面横向位置归一到 -0.5 ~ 0.5（以画面中心为原点），高度即人物的表观大小
-    return { u: (x1 + x2) / 2 / size.width - 0.5, height: y2 - y1 };
+    // 横向位置以本人身高为单位（框中心离画面中轴几个身长），框高即人物的表观大小
+    return { offset: (x1 + x2) / 2 - size.width / 2, height: y2 - y1 };
   });
   const tallest = Math.max(0, ...boxes.map((box) => (box ? box.height : 0)));
   if (!(tallest > 0)) return people.map(() => null);
   return boxes.map((box) => {
     if (!box) return null;
-    // 画面里越大越近：最大的人站在前排（z 0），其余按高度比退到后排
+    // 人人等高、画面里越大越近：最大的人站在取景目标平面上（z 0），其余按高度比退到后排
     const ratio = clamp(box.height / tallest, ZOOM_MIN, 1);
-    const depth = PHOTO_DISTANCE * (1 / ratio - 1);
-    // 站得越远在镜头里越小：身体缩放与横向偏移同乘 `farther`，抵消纵深带来的缩小，
-    // 导出图里各人的大小与左右间距才和照片一致
-    const farther = (CAPTURE_DISTANCE + depth) / CAPTURE_DISTANCE;
+    const depth = Math.min(CAPTURE_DISTANCE * (1 / ratio - 1), Z_LIMIT);
+    // 后退距离封顶时差的那一截用身体缩放与横向偏移补回来，镜头里的大小与位置仍和照片一致；
+    // 没封顶时 `scale` 与 `zoom` 都是 1，人偶一律等高，大小差别全由远近产生
+    const scale = ((CAPTURE_DISTANCE + depth) * ratio) / CAPTURE_DISTANCE;
     return {
-      x: toUnits(box.u * 2 * EDGE_SPREAD * farther, X_LIMIT),
+      x: toUnits((box.offset / box.height) * MANNEQUIN_HEIGHT * scale, X_LIMIT),
       y: 0,
       z: toUnits(-depth, Z_LIMIT),
-      zoom: ratio * farther,
+      zoom: scale,
     };
   });
 }

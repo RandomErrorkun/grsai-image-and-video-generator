@@ -703,6 +703,7 @@
   "extract.opt_face": "面部",
   "extract.opt_overlay": "叠加原图",
   "extract.opt_badges": "人物编号",
+  "extract.opt_labels": "输出标注编号",
   "extract.opt_native": "原生骨架",
   "extract.opt_threshold": "置信度阈值",
   "extract.people_found": "检测到 {count} 人（可勾选保留）：",

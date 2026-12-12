@@ -5,6 +5,9 @@ const size = { width: 1000, height: 800 };
 // 拍摄镜头离取景目标 4.5 米；人偶在镜头里的大小 = zoom × 4.5 / (4.5 + 后退的米数)
 const apparentZoom = (placement: { zoom: number; z: number }) =>
   (placement.zoom * 4.5) / (4.5 - placement.z / UNITS_PER_METER);
+// 人偶在镜头里的横向位置（折算到取景目标平面上的米数）
+const apparentX = (placement: { x: number; z: number }) =>
+  (placement.x / UNITS_PER_METER) * (4.5 / (4.5 - placement.z / UNITS_PER_METER));
 
 describe("pose layout", () => {
   it("estimates left, right, near and far from 2D boxes alone", () => {
@@ -16,37 +19,52 @@ describe("pose layout", () => {
       ],
       size,
     );
-    // 两人框中心在画面 20% 与 80% 处：离中轴 1.32 米；人偶场景以分米建模，1 米 = 10 单位
+    // 人偶场景以分米建模，1 米 = 10 单位；横向位置以本人身高为单位：框中心离中轴 300 像素 = 0.6 个身长 = 1.02 米
     expect(UNITS_PER_METER).toBe(10);
-    expect(left!.x).toBeCloseTo(-13.2);
-    expect(right!.x).toBeCloseTo(13.2);
+    expect(left!.x).toBeCloseTo(-10.2);
+    expect(right!.x).toBeCloseTo(10.2);
     expect(left!.z).toBe(0);
     expect(left!.zoom).toBe(1);
-    // 一半高：退到 3 米外；身体放大 7.5/4.5 抵消纵深带来的缩小，镜头里仍是 0.5
-    expect(far!.z).toBeCloseTo(-30);
-    expect(far!.zoom).toBeCloseTo(0.5 * (7.5 / 4.5));
+    // 一半高：按人人等高的透视规律退到 4 米外（纵深上限），镜头里仍是 0.5
+    expect(far!.z).toBeCloseTo(-40);
+    expect(far!.zoom).toBeCloseTo((8.5 * 0.5) / 4.5);
     expect(apparentZoom(far!)).toBeCloseTo(0.5);
     expect(Math.abs(far!.x)).toBeCloseTo(0);
   });
 
-  it("spreads a smaller person wider because they stand farther back", () => {
+  it("keeps a smaller person's screen position and size when they move back", () => {
     const [front, back] = planPoseLayout([{ bbox: [0, 100, 500, 800] }, { bbox: [600, 300, 800, 600] }], size);
-    expect(front!.x).toBeCloseTo(-11);
-    // 后排的人不到前排一半高：缩放与纵深都到下限，退到 z = -30；画面位置 0.2 换算后离中轴 1.47 米
-    expect(back!.x).toBeCloseTo(14.67, 1);
-    expect(back!.z).toBeCloseTo(-30);
+    expect(front!.x).toBeCloseTo(-6.07, 1);
+    // 后排的人不到前排一半高：缩放与纵深都到下限，退到 z = -40，身体略缩来补封顶差的那一截
+    expect(back!.z).toBeCloseTo(-40);
     expect(apparentZoom(back!)).toBeCloseTo(0.5);
+    expect(back!.x).toBeCloseTo(10.7, 1);
+    // 镜头里的横向位置与照片一致：离中轴 200 像素 = 2/3 个身长，按远近折算
+    expect(apparentX(back!)).toBeCloseTo(((200 / 300) * 1.7 * 0.5));
+    expect(apparentX(front!)).toBeCloseTo((-250 / 700) * 1.7);
+  });
+
+  it("keeps neighbours that touch in the photo adjacent", () => {
+    // 两个同样高的人，框中心只隔 200 像素（三分之一个身长）：还原后相距 0.57 米，仍是挨着的
+    const [left, right] = planPoseLayout([{ bbox: [330, 200, 470, 800] }, { bbox: [530, 200, 670, 800] }], {
+      width: 1000,
+      height: 1000,
+    });
+    expect(left!.x).toBeCloseTo(-2.83, 1);
+    expect(right!.x).toBeCloseTo(2.83, 1);
+    expect(right!.z).toBe(0);
+    expect(right!.zoom).toBe(1);
   });
 
   it("keeps every placement inside the range the viewport accepts", () => {
-    // 画面最边上只有前排一半高的人：横向与纵深都不超出渲染核心的夹取范围（±50 与 ±40 单位）
-    const [front, edge] = planPoseLayout([{ bbox: [200, 0, 300, 1000] }, { bbox: [0, 0, 100, 500] }], {
-      width: 500,
+    // 远景里的小个子人落到画面边上会算出 5 米开外：夹到渲染核心的范围内（横向 ±50 单位，纵深 ±40 单位）
+    const [front, edge] = planPoseLayout([{ bbox: [450, 100, 550, 900] }, { bbox: [0, 600, 40, 700] }], {
+      width: 1000,
       height: 1000,
     });
     expect(front!.x).toBe(0);
-    expect(edge!.x).toBeCloseTo(-29.33, 1);
-    expect(edge!.z).toBeCloseTo(-30);
+    expect(edge!.x).toBeCloseTo(-50);
+    expect(edge!.z).toBeCloseTo(-40);
   });
 
   it("uses real camera coordinates when every person has a pointmap anchor", () => {
@@ -115,8 +133,8 @@ describe("pose layout", () => {
       [{ bbox: [100, 200, 300, 700], anchor: { position: [9, 1, 4], torsoLength: 0.5 } }, { bbox: [700, 200, 900, 700] }],
       size,
     );
-    expect(partial!.x).toBeCloseTo(-13.2);
-    expect(other!.x).toBeCloseTo(13.2);
+    expect(partial!.x).toBeCloseTo(-10.2);
+    expect(other!.x).toBeCloseTo(10.2);
   });
 
   it("returns null for unusable entries instead of guessing", () => {

@@ -56,11 +56,12 @@ import {
   refreshLocalModels,
   useLocalModels,
 } from "../state/localModels";
+import { DEFAULT_POSE_CONFIG } from "../core/poseConfig";
 import { requestOpenSettingsSection, sendExtractToPose, sendPoseToPage, type PoseTransferTarget } from "../state/poseTransfer";
 import { cfg } from "../state/config";
 import { openPreview } from "../state/preview";
 import { resolveOutputFolder } from "../state/services";
-import { canvasToPngBytes, renderOpenPoseCanvas } from "./extractRender";
+import { canvasToPngBytes, renderOpenPoseCanvas, type PersonLabelStyle } from "./extractRender";
 import "./ExtractPage.css";
 
 type PreviewTab = "source" | "depth" | "pose2d" | "pose3d";
@@ -205,6 +206,19 @@ export default function ExtractPage() {
 
   const [renderOpts, setRenderOpts] = useState<OpenPoseRenderOptions>({ ...DEFAULT_OPENPOSE_RENDER_OPTIONS });
   const [showBadges, setShowBadges] = useState(false);
+  // 人物编号的外观：字号与人偶标号共用同一档面积占比，颜色与字体也取人偶标号的默认值
+  const labelAreaRatio = useConfigValue("pose_label_area_ratio", DEFAULT_CONFIG.pose_label_area_ratio);
+  const personLabels = useMemo<PersonLabelStyle | null>(
+    () =>
+      renderOpts.personLabels
+        ? {
+            areaRatio: labelAreaRatio,
+            color: DEFAULT_POSE_CONFIG.labelDefaults.color,
+            fontFamily: DEFAULT_POSE_CONFIG.labelDefaults.fontFamily,
+          }
+        : null,
+    [labelAreaRatio, renderOpts.personLabels],
+  );
   // 勾选列表显式记录并绑定到它所属的提取结果：全部取消勾选就是空列表，预览里一个骨架都不画
   const [peopleSelection, setPeopleSelection] = useState<PeopleSelection>(EMPTY_PEOPLE_SELECTION);
   // 姿势落到哪个人偶不在这里决定：「应用到 3D 姿势」会带着勾选结果打开姿势工坊的指派对话框
@@ -263,6 +277,7 @@ export default function ExtractPage() {
           { ...renderOpts, selectedPeople },
           img,
           showBadges,
+          personLabels,
         );
       }
     };
@@ -281,8 +296,9 @@ export default function ExtractPage() {
       { ...renderOpts, selectedPeople },
       sourceImgRef.current,
       showBadges,
+      personLabels,
     );
-  }, [previewTab, activePoseDims, activePosePeople, renderOpts, selectedPeople, showBadges]);
+  }, [previewTab, activePoseDims, activePosePeople, renderOpts, selectedPeople, showBadges, personLabels]);
 
   const checkMissingAndWarn = async (modelId: string): Promise<boolean> => {
     await refreshLocalModels({ verifyOnline: false });
@@ -430,7 +446,10 @@ export default function ExtractPage() {
     }
   };
 
-  /** 生成当前 2D/3D 姿势视图的离屏 Canvas（不带编号徽标）。 */
+  /**
+   * 生成当前 2D/3D 姿势视图的离屏 Canvas（不带预览用的编号徽标；人物编号随开关）。
+   * 复制、保存与发往参考图区共用它，预览里看到的就是送出去的那张图。
+   */
   const renderCurrentPoseOffscreen = (): HTMLCanvasElement | null => {
     if ((previewTab !== "pose2d" && previewTab !== "pose3d") || activePoseDims.w <= 0) return null;
     const offscreen = document.createElement("canvas");
@@ -442,6 +461,7 @@ export default function ExtractPage() {
       { ...renderOpts, selectedPeople },
       sourceImgRef.current,
       false,
+      personLabels,
     );
     return offscreen;
   };
@@ -769,6 +789,11 @@ export default function ExtractPage() {
                     label={t("extract.opt_badges")}
                     checked={showBadges}
                     onChange={(_e, data) => setShowBadges(data.checked === true)}
+                  />
+                  <Checkbox
+                    label={t("extract.opt_labels")}
+                    checked={renderOpts.personLabels !== false}
+                    onChange={(_e, data) => setRenderOpts((o) => ({ ...o, personLabels: data.checked === true }))}
                   />
                 </div>
                 <div className="extract-slider-row">

@@ -143,6 +143,8 @@ export class PoseEngine {
 
   private cleanupInteraction: (() => void) | null = null;
   private morphTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 撤销或重做前当前人偶的现场姿势，记录属于别人偶时用它把当前人偶还原。 */
+  private livePoseBeforeHistory: Record<string, unknown> | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -185,6 +187,8 @@ export class PoseEngine {
       captureHistoryContext: () => {
         const active = this.activeCharacter();
         return {
+          // 渲染核心的撤销栈不分人偶：记下这条状态属于谁，撤销时才还得回主人身上
+          characterId: active.id,
           transform: { ...active.transform },
           mesh: { ...active.mesh },
           proportions: { ...active.proportions },
@@ -192,8 +196,30 @@ export class PoseEngine {
       },
       onHistoryRestore: (pose: Record<string, unknown>) => {
         const editorState = pose.editorState as
-          | { transform?: PoseTransform; mesh?: PoseMeshParams; proportions?: PoseProportions }
+          | {
+              characterId?: string;
+              transform?: PoseTransform;
+              mesh?: PoseMeshParams;
+              proportions?: PoseProportions;
+            }
           | undefined;
+        const ownerIndex = editorState?.characterId
+          ? this.characters.findIndex((char) => char.id === editorState.characterId)
+          : this.activeIndex;
+        // 这条记录可能来自另一个人偶（各自编辑过，或批量套用姿势之后），而渲染核心已经把它盖到了
+        // 当前人偶身上：先把当前人偶的现场还回去，再切到主人那里恢复；主人已被删除时就只还原现场
+        if (ownerIndex >= 0 && ownerIndex !== this.activeIndex) {
+          if (this.livePoseBeforeHistory) this.viewer.setPose(this.livePoseBeforeHistory, true);
+          this.switchCharacter(ownerIndex);
+          this.viewer.setPose(pose, true);
+        } else if (ownerIndex < 0 && this.livePoseBeforeHistory) {
+          this.viewer.setPose(this.livePoseBeforeHistory, true);
+        }
+        if (ownerIndex !== this.activeIndex) {
+          this.callbacks.onStateChange();
+          this.callbacks.onPreviewInvalidated();
+          return;
+        }
         const active = this.activeCharacter();
         if (editorState?.transform) {
           active.transform = { ...editorState.transform };
@@ -836,37 +862,45 @@ export class PoseEngine {
     let applied = 0;
     let firstApplied = -1;
     let placed = false;
+    // 逐个套用期间不取景：套一个人就取一次景，二十多个人偶要白算二十多遍，最后统一取一次
+    const autoFit = this.autoFit;
+    this.autoFit = false;
 
-    for (let i = 0; i < payload.people.length && i < targets.length; i += 1) {
-      const target = targets[i];
-      if (target === "skip") continue;
-      let index: number;
-      if (target === "new") {
-        if (!this.addCharacter(labelDefaults, false)) break;
-        index = this.characters.length - 1;
-      } else {
-        index = Math.max(0, Math.trunc(target));
-        while (this.characters.length <= index) {
+    try {
+      for (let i = 0; i < payload.people.length && i < targets.length; i += 1) {
+        const target = targets[i];
+        if (target === "skip") continue;
+        let index: number;
+        if (target === "new") {
           if (!this.addCharacter(labelDefaults, false)) break;
+          index = this.characters.length - 1;
+        } else {
+          index = Math.max(0, Math.trunc(target));
+          while (this.characters.length <= index) {
+            if (!this.addCharacter(labelDefaults, false)) break;
+          }
+          if (index >= this.characters.length) continue;
         }
-        if (index >= this.characters.length) continue;
-      }
-      this.switchCharacter(index);
-      let ok = true;
-      if (payload.kind === "pose3d") {
-        this.applyDetected3DPoseToActive(payload.people[i], payload.label);
-      } else {
-        ok = this.applyDetected2DPoseToActive(payload.people[i], payload.label);
-      }
-      if (ok) {
-        applied += 1;
-        if (firstApplied < 0) firstApplied = index;
-        const placement = placements?.[i];
-        if (placement) {
-          this.setActiveTransform(placement);
-          placed = true;
+        this.switchCharacter(index);
+        let ok = true;
+        if (payload.kind === "pose3d") {
+          this.applyDetected3DPoseToActive(payload.people[i], payload.label);
+        } else {
+          ok = this.applyDetected2DPoseToActive(payload.people[i], payload.label);
+        }
+        if (ok) {
+          applied += 1;
+          if (firstApplied < 0) firstApplied = index;
+          const placement = placements?.[i];
+          if (placement) {
+            this.setActiveTransform(placement);
+            placed = true;
+          }
         }
       }
+    } finally {
+      // 排过站位就与手动摆位一样关掉自动取景，否则恢复原状
+      this.autoFit = autoFit && !placed;
     }
 
     if (firstApplied >= 0) this.switchCharacter(firstApplied);
@@ -1311,13 +1345,22 @@ export class PoseEngine {
   }
 
   undo(): void {
-    this.viewer.undo();
-    this.callbacks.onStateChange();
-    this.callbacks.onPreviewInvalidated();
+    this.restoreHistory(() => this.viewer.undo());
   }
 
   redo(): void {
-    this.viewer.redo();
+    this.restoreHistory(() => this.viewer.redo());
+  }
+
+  /** 撤销与重做共用：先记下当前人偶的现场，再由 `onHistoryRestore` 判断这条记录属于哪个人偶。 */
+  private restoreHistory(action: () => void): void {
+    if (!this.ready) return;
+    this.livePoseBeforeHistory = this.snapshotActivePose();
+    try {
+      action();
+    } finally {
+      this.livePoseBeforeHistory = null;
+    }
     this.callbacks.onStateChange();
     this.callbacks.onPreviewInvalidated();
   }

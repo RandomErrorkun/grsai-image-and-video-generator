@@ -18,6 +18,37 @@ import {
   SAPIENS2_SKELETON,
   SAPIENS2_SKELETON_COLORS,
 } from "../core/sapiensKeypoints";
+import { computeFontSizeForAreaRatio } from "../core/poseConfig";
+
+/** 人物编号的外观：字号与人偶标号走同一套面积占比算法，颜色与字体跟随人偶标号设置。 */
+export interface PersonLabelStyle {
+  areaRatio: number;
+  color: string;
+  fontFamily: string;
+}
+
+/**
+ * 人物编号的落点：人体框顶边中点上方，贴边时夹回画布内（与导出图上的人偶标号同一套留白）。
+ * 返回文字中心的像素坐标。
+ */
+export function personLabelAnchor(
+  bbox: readonly number[],
+  fontSize: number,
+  textWidth: number,
+  width: number,
+  height: number,
+): { x: number; y: number } | null {
+  const [x1, y1, x2] = bbox;
+  if (![x1, y1, x2].every((value) => typeof value === "number" && Number.isFinite(value))) return null;
+  const textHeight = Math.ceil(fontSize * 1.1);
+  const gap = Math.max(6, Math.round(fontSize * 0.25));
+  const padX = Math.max(6, textWidth / 2 + 6);
+  const padY = Math.max(6, textHeight / 2 + 6);
+  return {
+    x: Math.min(width - padX, Math.max(padX, (x1 as number + (x2 as number)) / 2)),
+    y: Math.min(height - padY, Math.max(padY, (y1 as number) - textHeight / 2 - gap)),
+  };
+}
 
 function hslColor(hueDeg: number): string {
   return `hsl(${Math.round(hueDeg % 360)} 95% 55%)`;
@@ -163,6 +194,7 @@ export function renderOpenPoseCanvas(
   options: OpenPoseRenderOptions,
   sourceImage?: HTMLImageElement | null,
   showPersonBadges = false,
+  personLabels?: PersonLabelStyle | null,
 ): void {
   const safeW = Math.max(1, Math.round(width));
   const safeH = Math.max(1, Math.round(height));
@@ -174,7 +206,8 @@ export function renderOpenPoseCanvas(
   if (!ctx) return;
 
   ctx.clearRect(0, 0, safeW, safeH);
-  if (options.overlaySource && sourceImage && sourceImage.complete && sourceImage.naturalWidth > 0) {
+  const overlaying = options.overlaySource && sourceImage && sourceImage.complete && sourceImage.naturalWidth > 0;
+  if (overlaying) {
     ctx.drawImage(sourceImage, 0, 0, safeW, safeH);
     ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
     ctx.fillRect(0, 0, safeW, safeH);
@@ -262,6 +295,27 @@ export function renderOpenPoseCanvas(
       ctx.fillStyle = "#ffffff";
       ctx.textBaseline = "top";
       ctx.fillText(label, px + 6, py + 4);
+      ctx.restore();
+    }
+
+    // 人物编号：只有一个人时没必要区分，不标；编号沿用检测序号，勾掉谁都不影响其余人的号码
+    if (personLabels && people.length > 1) {
+      const text = String(personIdx + 1);
+      const fontSize = Math.max(8, computeFontSizeForAreaRatio(safeW, safeH, personLabels.areaRatio, text));
+      ctx.save();
+      ctx.font = `700 ${fontSize}px "${personLabels.fontFamily}", "JetBrainsMapleMono", "Microsoft YaHei", sans-serif`;
+      const anchor = personLabelAnchor(person.bbox, fontSize, ctx.measureText(text).width, safeW, safeH);
+      if (anchor) {
+        ctx.translate(anchor.x, anchor.y);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.14));
+        ctx.strokeStyle = overlaying ? "rgba(255, 255, 255, 0.94)" : "rgba(0, 0, 0, 0.88)";
+        ctx.fillStyle = personLabels.color;
+        ctx.strokeText(text, 0, 0);
+        ctx.fillText(text, 0, 0);
+      }
       ctx.restore();
     }
   }

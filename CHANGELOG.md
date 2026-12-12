@@ -2,6 +2,19 @@
 
 All notable changes to **Grsai Image and Video Generator** are documented in this file.
 
+## [0.3.3] - 2026-12-12
+
+### Added
+- **Numbers on skeleton images**: when two or more people are detected, the skeleton view numbers each person above their head. The preview, the copy, the saved file and the image sent to the image, video and comic reference areas all carry the same numbers, sized by the same area-ratio rule as the puppet index of Pose Studio. A "Number people in output" switch turns them off. Depth maps cannot be numbered this way.
+
+### Changed
+- 2D placement keeps people who touch in the photo adjacent. Lateral positions are measured in each person's own body heights, so neighbours with an arm around a shoulder stay neighbours instead of being pulled apart. Everyone is treated as equal height, so differences in size come from distance alone.
+- Applying poses to several puppets fits the camera once at the end instead of after every puppet.
+
+### Fixed
+- Undo and redo return to the puppet that made the change. The undo stack is shared by all puppets, so after applying poses to several of them Ctrl+Z used to paste another puppet's old pose onto the active one.
+- The inference engine keeps working after an unexpected panic inside it. Its lock used to stay poisoned until the app restarted.
+
 ## [0.3.2] - 2026-12-12
 
 ### Added

@@ -382,6 +382,15 @@ pub struct InferenceState {
     inner: Arc<Mutex<EngineInner>>,
 }
 
+/// 取引擎锁。里面只有会话缓存，各字段互不依赖，锁被 panic 毒化后照常取用，
+/// 免得一次意外让整条提取链路到重启前都报锁失效。
+fn lock_engine(state: &InferenceState) -> std::sync::MutexGuard<'_, EngineInner> {
+    state
+        .inner
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl EngineInner {
     fn ensure_env(&mut self, runtime_dll_path: &Path) -> Result<Environment, String> {
         if let Some(ref env) = self.env {
@@ -472,10 +481,9 @@ struct ReleaseSessions<'a> {
 
 impl Drop for ReleaseSessions<'_> {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.state.inner.lock() {
-            guard.sessions.retain(|key, _| key.0 != self.model_key);
-            guard.lru.retain(|key| key.0 != self.model_key);
-        }
+        let mut guard = lock_engine(self.state);
+        guard.sessions.retain(|key, _| key.0 != self.model_key);
+        guard.lru.retain(|key| key.0 != self.model_key);
     }
 }
 
@@ -722,10 +730,7 @@ fn run_depth_pipeline(
     }
 
     let (provider, outputs) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let provider = cached.provider.clone();
         let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
@@ -871,10 +876,7 @@ fn run_yolox_detector(
 ) -> Result<DetectorOutput, String> {
     let (orig_w, orig_h) = (rgb.width() as usize, rgb.height() as usize);
     let (in_h, in_w, outputs) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, detector_path, ep_mode, gpu_device_id, false)?;
         let (in_h, in_w) = input_spatial_dims(&cached.session, 640, 640);
         let ratio = (in_w as f32 / orig_w.max(1) as f32).min(in_h as f32 / orig_h.max(1) as f32);
@@ -1008,10 +1010,7 @@ fn run_with_cpu_fallback(
 ) -> Result<(Vec<(Vec<usize>, Vec<f32>)>, String), String> {
     let retry_input = if ep_mode == "cpu" { None } else { Some(input.clone()) };
     let first = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, dml_patch)?;
         let provider = cached.provider.clone();
         (run_nchw_single_input(&mut cached.session, input), provider)
@@ -1022,16 +1021,10 @@ fn run_with_cpu_fallback(
             // 显卡会话整条丢掉后换 CPU 会话重跑；失败原因不再上抛，由提供程序名称如实反映回退
             let input = retry_input.ok_or("GPU retry input missing")?;
             {
-                let mut guard = state
-                    .inner
-                    .lock()
-                    .map_err(|_| "Inference engine lock poisoned".to_string())?;
+                let mut guard = lock_engine(state);
                 guard.mark_dml_broken(model_path);
             }
-            let mut guard = state
-                .inner
-                .lock()
-                .map_err(|_| "Inference engine lock poisoned".to_string())?;
+            let mut guard = lock_engine(state);
             let cached = guard.get_or_load(runtime_dll, model_path, "cpu", 0, false)?;
             let outputs = run_nchw_single_input(&mut cached.session, input)?;
             return Ok((outputs, "CPU (GPU run failed)".to_string()));
@@ -1122,10 +1115,7 @@ fn run_rfdetr_detector(
     let (orig_w, orig_h) = (rgb.width() as f32, rgb.height() as f32);
     // 各型号的输入边长不同（512~880），一律从会话读取
     let (in_h, in_w) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, detector_path, ep_mode, gpu_device_id, false)?;
         input_spatial_dims(&cached.session, 512, 512)
     };
@@ -1245,10 +1235,7 @@ fn run_sapiens2_pose(
     // int8 量化版只适合 CPU
     let ep_mode = if is_cpu_only(model_id) { "cpu" } else { ep_mode };
     let (in_h, in_w) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, needs_dml_patch(model_id))?;
         input_spatial_dims(&cached.session, 1024, 768)
     };
@@ -1429,10 +1416,7 @@ fn run_dwpose_person(
     gpu_device_id: u32,
 ) -> Result<(DetectedPerson2D, Vec<Keypoint2D>, String), String> {
     let (target_h, target_w, outputs, provider) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
         let (tensor, rect) = crop_person_for_simcc(rgb, bbox, tw, th);
@@ -1614,10 +1598,7 @@ fn run_yolo11_pose(
     let _release = release_sessions_on_exit(state, model_path);
     // 输入尺寸以模型为准（官方导出为 640×640，unileon-robotics 导出为 480×640），不能写死正方形
     let (in_h, in_w) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         input_spatial_dims(&cached.session, 640, 640)
     };
@@ -1635,10 +1616,7 @@ fn run_yolo11_pose(
     }
 
     let (provider, outputs) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let provider = cached.provider.clone();
         let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
@@ -1871,10 +1849,7 @@ fn run_pose3d_pipeline(
 
     for bbox in &detection.boxes {
         let (target_h, target_w, outputs, rect, provider) = {
-            let mut guard = state
-                .inner
-                .lock()
-                .map_err(|_| "Inference engine lock poisoned".to_string())?;
+            let mut guard = lock_engine(state);
             let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
             let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
             let (tensor, rect) = crop_person_for_simcc(&rgb, bbox, tw, th);
@@ -2092,10 +2067,7 @@ fn run_pointmap_pipeline(
     // int8 量化版只适合 CPU
     let ep_mode = if is_cpu_only(model_id) { "cpu" } else { ep_mode };
     let (in_h, in_w) = {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "Inference engine lock poisoned".to_string())?;
+        let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, needs_dml_patch(model_id))?;
         input_spatial_dims(&cached.session, 1024, 768)
     };
@@ -2306,10 +2278,7 @@ pub async fn extract_pose3d(
 
 #[tauri::command]
 pub async fn unload_inference_sessions(state: State<'_, InferenceState>) -> Result<(), String> {
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "Inference engine lock poisoned".to_string())?;
+    let mut guard = lock_engine(&state);
     guard.clear_sessions();
     Ok(())
 }

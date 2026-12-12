@@ -118,6 +118,8 @@ export interface OpenPoseRenderOptions {
   selectedPeople?: readonly number[] | null;
   /** 可选：带原生点位的人物（Sapiens2）按哪种骨架画；发往 3D 人偶始终走换算好的 OpenPose 点位，不受此项影响。 */
   skeletonStyle?: "native" | "openpose";
+  /** 可选：检出两人及以上时在每个人头顶标上人物编号（字号与人偶标号走同一套面积占比算法）。 */
+  personLabels?: boolean;
 }
 
 export const DEFAULT_OPENPOSE_RENDER_OPTIONS: OpenPoseRenderOptions = {
@@ -128,6 +130,7 @@ export const DEFAULT_OPENPOSE_RENDER_OPTIONS: OpenPoseRenderOptions = {
   scoreThreshold: 0.3,
   selectedPeople: null,
   skeletonStyle: "native",
+  personLabels: true,
 };
 
 /** 标准 OpenPose 18 点肢体连线（0-based）。 */

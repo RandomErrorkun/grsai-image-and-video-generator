@@ -703,6 +703,7 @@
   "extract.opt_face": "Face",
   "extract.opt_overlay": "Overlay on source",
   "extract.opt_badges": "Person IDs",
+  "extract.opt_labels": "Number people in output",
   "extract.opt_native": "Native skeleton",
   "extract.opt_threshold": "Confidence threshold",
   "extract.people_found": "{count} people detected (select to keep):",
