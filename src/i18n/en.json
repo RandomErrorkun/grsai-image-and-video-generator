@@ -720,6 +720,7 @@
   "pose.assign.confirm_rebuild": "Click again to confirm clearing",
   "pose.assign.apply": "Apply ({count})",
   "pose.assign.none": "Nothing to apply. Pick a target for at least one pose.",
+  "pose.assign.layout": "Place puppets as in the photo",
   "pose.assign.overflow": "The limit is {max} mannequins, so {count} poses will be skipped.",
   "extract.status_idle": "Inference engine idle (results are not saved to history)",
   "extract.status_meta": "Backend: {device} · {ms} ms",

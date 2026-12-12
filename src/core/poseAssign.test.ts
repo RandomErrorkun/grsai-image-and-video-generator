@@ -52,8 +52,13 @@ describe("buildAssignPlan", () => {
     expect(buildAssignPlan([0, "skip", 2, "new", "skip"], false)).toEqual({
       targets: [0, "skip", 2, "new", "skip"],
       resetAll: false,
+      layout: false,
     });
-    expect(buildAssignPlan([], false)).toEqual({ targets: [], resetAll: false });
+    expect(buildAssignPlan([], false)).toEqual({ targets: [], resetAll: false, layout: false });
+  });
+
+  it("排布标记原样带进方案", () => {
+    expect(buildAssignPlan([0, 1], false, true)).toEqual({ targets: [0, 1], resetAll: false, layout: true });
   });
 
   it("越界或非法的序号按跳过处理", () => {
@@ -71,6 +76,6 @@ describe("buildAssignPlan", () => {
   });
 
   it("清空标记原样带进方案", () => {
-    expect(buildAssignPlan([0, 1], true)).toEqual({ targets: [0, 1], resetAll: true });
+    expect(buildAssignPlan([0, 1], true)).toEqual({ targets: [0, 1], resetAll: true, layout: false });
   });
 });

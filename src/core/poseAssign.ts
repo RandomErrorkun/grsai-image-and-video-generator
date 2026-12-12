@@ -14,6 +14,8 @@ export interface PoseAssignPlan {
   targets: ReadonlyArray<PoseAssignTarget>;
   /** true 时先把全部人偶重置为初始状态（仅保留 1 个默认人偶），再按目标应用。 */
   resetAll: boolean;
+  /** true 时按片中各人的左右、远近与大小关系给套用的人偶排站位（见 `poseLayout`）。 */
+  layout: boolean;
 }
 
 /**
@@ -53,12 +55,12 @@ export function initialAssignTargets(
 }
 
 /** 把逐项目标整理成引擎可执行的方案：保持与姿势一一对应，越界或非法的序号按 "skip" 处理。 */
-export function buildAssignPlan(targets: ReadonlyArray<PoseAssignTarget>, resetAll: boolean): PoseAssignPlan {
+export function buildAssignPlan(targets: ReadonlyArray<PoseAssignTarget>, resetAll: boolean, layout = false): PoseAssignPlan {
   const plan = targets.map((target): PoseAssignTarget => {
     if (target === "new" || target === "skip") return target;
     if (!Number.isFinite(target)) return "skip";
     const index = Math.trunc(target);
     return index >= 0 && index < MAX_POSE_CHARACTERS ? index : "skip";
   });
-  return { targets: plan, resetAll };
+  return { targets: plan, resetAll, layout };
 }

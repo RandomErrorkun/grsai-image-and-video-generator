@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogBody,
@@ -53,6 +54,9 @@ export function PoseAssignDialog({ payload, characters, onConfirm, onClose }: Po
     payload ? initialAssignTargets(payload.people.length, payload.targets) : [],
   );
   const [resetAll, setResetAll] = useState(false);
+  // 默认按片中站位排布人偶；没有原图尺寸就无从换算
+  const canLayout = Boolean(payload && payload.width !== undefined && payload.height !== undefined);
+  const [layout, setLayout] = useState(true);
   // 「清空后按图重建」不可撤销：应用按钮第一次点击只上膛，第二次才执行
   const [armed, setArmed] = useState(false);
   const [emptyHint, setEmptyHint] = useState(false);
@@ -110,7 +114,7 @@ export function PoseAssignDialog({ payload, characters, onConfirm, onClose }: Po
       setArmed(true);
       return;
     }
-    const plan = buildAssignPlan(targets, resetAll);
+    const plan = buildAssignPlan(targets, resetAll, layout && canLayout);
     if (plan.targets.length === 0) {
       setEmptyHint(true);
       return;
@@ -171,6 +175,13 @@ export function PoseAssignDialog({ payload, characters, onConfirm, onClose }: Po
               <Button size="small" onClick={() => choosePreset("rebuild")}>
                 {t("pose.assign.preset_rebuild")}
               </Button>
+              <Checkbox
+                className="pose-assign__layout"
+                label={t("pose.assign.layout")}
+                checked={layout && canLayout}
+                disabled={!canLayout}
+                onChange={(_event, data) => setLayout(data.checked === true)}
+              />
             </div>
             {resetAll ? (
               <p className="pose-assign__warn">{t("pose.assign.rebuild_warn", { count: characters.length })}</p>

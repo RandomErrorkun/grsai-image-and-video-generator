@@ -17,6 +17,7 @@ import {
 } from "../core/posePalettes";
 import type { PoseAssignPlan } from "../core/poseAssign";
 import type { ProjectedPoseCharacter } from "../core/posePrompt";
+import { planPoseLayout } from "../core/poseLayout";
 import {
   body18ToLiftPoints,
   scaleWorldPoseToMannequin,
@@ -816,6 +817,7 @@ export class PoseEngine {
    * - `plan.targets[i]` 与姿势逐项对应：数字为角色索引（不足时自动新建直至该索引），`"new"` 总是追加一个新人偶，
    *   `"skip"` 表示该姿势不应用；
    * - `plan.resetAll` 为 true 时先把全部人偶重置为初始状态再套用；
+   * - `plan.layout` 为 true 且套用两人及以上时，按片中各人的左右、远近与大小给对应人偶排站位；
    * - 角色达到 MAX_POSE_CHARACTERS 上限时其余姿势被跳过。
    * 完成后切回第一个被应用的角色，返回实际成功应用的姿势个数。
    */
@@ -823,8 +825,14 @@ export class PoseEngine {
     if (!this.ready || payload.people.length === 0) return 0;
     if (plan.resetAll) this.resetCharacters(labelDefaults);
     const targets = plan.targets;
+    // 只套一个人的话排布只会把他挪回原点，不碰用户摆好的站位
+    const placements =
+      plan.layout && targets.filter((target) => target !== "skip").length >= 2
+        ? planPoseLayout(payload.people, { width: payload.width ?? 0, height: payload.height ?? 0 })
+        : null;
     let applied = 0;
     let firstApplied = -1;
+    let placed = false;
 
     for (let i = 0; i < payload.people.length && i < targets.length; i += 1) {
       const target = targets[i];
@@ -850,11 +858,17 @@ export class PoseEngine {
       if (ok) {
         applied += 1;
         if (firstApplied < 0) firstApplied = index;
+        const placement = placements?.[i];
+        if (placement) {
+          this.setActiveTransform(placement);
+          placed = true;
+        }
       }
     }
 
     if (firstApplied >= 0) this.switchCharacter(firstApplied);
-    if (this.autoFit) this.fitAllCharacters(false);
+    // 排完站位后统一取景，保证所有人偶都在画面里（setActiveTransform 会关掉自动取景）
+    if (this.autoFit || placed) this.fitAllCharacters(false);
     this.callbacks.onStateChange();
     this.callbacks.onPreviewInvalidated();
     return applied;

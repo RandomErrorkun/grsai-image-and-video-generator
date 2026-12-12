@@ -20,7 +20,7 @@ use std::{
 
 use crate::pose_formats::{
     decode_rfdetr_persons, decode_sapiens2_heatmaps, is_confident_person, is_cpu_only, is_rfdetr_detector,
-    is_sapiens2_pointmap, is_sapiens2_pose, needs_dml_patch, pointmap_sample, settle_point_depths,
+    is_sapiens2_pointmap, is_sapiens2_pose, needs_dml_patch, person_anchor, pointmap_sample, settle_point_depths,
     source_to_sapiens2_input, FALLBACK_MIN_SCORE, RFDETR_NMS_IOU, RFDETR_PERSON_THRESHOLD, sapiens2_canvas_rect,
     sapiens2_coco17, sapiens2_hand_to_openpose, sapiens2_person_rect, sapiens2_to_source,
 };
@@ -105,8 +105,18 @@ pub struct DetectedPerson3D {
     /// 2D 阶段模型的原生点位（pointmap 后端搭配 Sapiens2 姿势时有）。
     #[serde(default)]
     pub native: Option<NativePose>,
+    /// 髋部中点的米制相机坐标与躯干长（米），仅 pointmap 后端提供，供姿势工坊按片中站位排布人偶。
+    #[serde(default)]
+    pub anchor: Option<PersonAnchor>,
     pub world15: WorldPose15,
     pub points2d: HashMap<String, [f32; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonAnchor {
+    pub position: [f32; 3],
+    pub torso_length: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1976,6 +1986,7 @@ fn run_pose3d_pipeline(
             right_hand,
             face,
             native: None,
+            anchor: None,
             world15,
             points2d,
         });
@@ -2139,6 +2150,10 @@ fn run_pointmap_pipeline(
             right_hand: person2d.right_hand.clone(),
             face: person2d.face.clone(),
             native: person2d.native.clone(),
+            anchor: person_anchor(&pts3d).map(|(position, torso_length)| PersonAnchor {
+                position,
+                torso_length,
+            }),
             world15: build_world15_from_coco17_3d(&pts3d),
             points2d: build_lift_points2d(&person2d.body),
         });

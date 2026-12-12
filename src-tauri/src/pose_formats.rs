@@ -35,6 +35,19 @@ pub const RFDETR_NMS_IOU: f32 = 0.6;
 pub const FALLBACK_MIN_KEYPOINTS: usize = 6;
 pub const FALLBACK_MIN_SCORE: f32 = 0.3;
 
+/// 从一份 COCO17 的米制相机坐标里取站位锚点：髋部中点 `(x, y, z)` 与躯干长（髋部中点到颈根的距离）。
+/// 供姿势工坊按片中的左右、远近来排布人偶；任一端点缺失或不是有限数时返回 `None`。
+pub fn person_anchor(pts3d: &[[f32; 3]]) -> Option<([f32; 3], f32)> {
+    let mid = |a: [f32; 3], b: [f32; 3]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+    let hip_mid = mid(*pts3d.get(11)?, *pts3d.get(12)?);
+    let neck = mid(*pts3d.get(5)?, *pts3d.get(6)?);
+    if !hip_mid.iter().chain(neck.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    let torso = (0..3).map(|axis| hip_mid[axis] - neck[axis]).map(|d| d * d).sum::<f32>().sqrt();
+    Some((hip_mid, torso))
+}
+
 pub fn is_confident_person(body: &[Keypoint2D], min_score: f32) -> bool {
     body.iter().filter(|k| k.score >= min_score).count() >= FALLBACK_MIN_KEYPOINTS
 }
@@ -459,6 +472,25 @@ mod tests {
         assert!(!is_confident_person(&body(5), FALLBACK_MIN_SCORE));
         assert!(is_confident_person(&body(6), FALLBACK_MIN_SCORE));
         assert!(is_confident_person(&body(17), FALLBACK_MIN_SCORE));
+    }
+
+    #[test]
+    fn anchors_a_person_by_hip_mid_and_torso_length() {
+        let mut pts = [[0.0f32; 3]; 17];
+        pts[5] = [-0.2, 1.2, 4.0]; // left_shoulder
+        pts[6] = [0.2, 1.2, 4.0]; // right_shoulder
+        pts[11] = [-0.15, 1.7, 4.0]; // left_hip
+        pts[12] = [0.15, 1.7, 4.1]; // right_hip
+        // 髋部中点 (0, 1.7, 4.05)，颈根 (0, 1.2, 4.0)：躯干长 sqrt(0.25 + 0.0025)
+        let (hip_mid, torso) = person_anchor(&pts).unwrap();
+        for (got, want) in hip_mid.iter().zip([0.0f32, 1.7, 4.05]) {
+            assert!((got - want).abs() < 1e-5, "{hip_mid:?}");
+        }
+        assert!((torso - 0.502_49).abs() < 1e-3, "{torso}");
+        // 缺点或含非有限数时不出锚点
+        assert!(person_anchor(&pts[..12]).is_none());
+        pts[6][1] = f32::NAN;
+        assert!(person_anchor(&pts).is_none());
     }
 
     #[test]

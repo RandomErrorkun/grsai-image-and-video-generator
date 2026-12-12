@@ -60,6 +60,15 @@ export interface DetectedPerson3D extends DetectedPerson2D {
   world15: WorldPose15;
   /** 对应的 2D 14 核心点（用于回退或对照显示）。 */
   points2d: Record<string, [number, number]>;
+  /** 仅 pointmap 后端提供：髋部中点的米制相机坐标与躯干长（米），供姿势工坊按片中站位排布人偶。 */
+  anchor?: PersonAnchor | null;
+}
+
+export interface PersonAnchor {
+  /** 相机坐标（米）：X 向右、Y 向下、Z 为离相机的距离。 */
+  position: [number, number, number];
+  /** 髋部中点到颈根的距离（米）。 */
+  torsoLength: number;
 }
 
 export interface DepthExtractResult {

@@ -720,6 +720,7 @@
   "pose.assign.confirm_rebuild": "再次点击确认清空",
   "pose.assign.apply": "应用 ({count})",
   "pose.assign.none": "没有可应用的姿势，请至少为一个姿势选择目标人偶。",
+  "pose.assign.layout": "按图中站位排布",
   "pose.assign.overflow": "人偶上限为 {max} 个，超出的 {count} 个姿势将被跳过。",
   "extract.status_idle": "推理引擎空闲（提取与缩放结果均不写入历史记录）",
   "extract.status_meta": "计算设备：{device} · 耗时 {ms} ms",
