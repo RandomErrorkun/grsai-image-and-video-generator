@@ -328,6 +328,24 @@ export function settingsToSave(draft: SettingsDraft): SettingsDraft {
   };
 }
 
+/** 改动后必须释放旧推理会话（显存）的提取类设置：换了模型、计算显卡或执行方式。 */
+export const EXTRACTION_RUNTIME_KEYS = [
+  "extract_detector_model",
+  "extract_depth_model",
+  "extract_pose2d_model",
+  "extract_pose3d_model",
+  "extract_gpu_device_id",
+  "extract_execution_provider",
+] as const satisfies readonly (keyof SettingsDraft)[];
+
+/** 本次保存是否动了提取用的模型或计算设备；`previous` 读取保存前的生效值。 */
+export function extractionRuntimeChanged(
+  saved: SettingsDraft,
+  previous: (key: (typeof EXTRACTION_RUNTIME_KEYS)[number]) => unknown,
+): boolean {
+  return EXTRACTION_RUNTIME_KEYS.some((key) => previous(key) !== saved[key]);
+}
+
 /** 主题色可选色板：经典 16 色 + 全部内置色板（含 Tableau / Rainbow / CSS / Jmol 彩蛋）。 */
 export type AccentPaletteId = "classic" | BuiltinPaletteName;
 

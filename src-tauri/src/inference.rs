@@ -19,11 +19,10 @@ use std::{
 };
 
 use crate::pose_formats::{
-    decode_rfdetr_persons, decode_sapiens2_heatmaps, is_cpu_only, is_rfdetr_detector,
-    is_sapiens2_pointmap, is_sapiens2_pose, needs_dml_patch, pointmap_sample,
-    settle_point_depths, source_to_sapiens2_input, RFDETR_NMS_IOU, RFDETR_PERSON_THRESHOLD,
-    sapiens2_canvas_rect, sapiens2_coco17, sapiens2_hand_to_openpose, sapiens2_person_rect,
-    sapiens2_to_source,
+    decode_rfdetr_persons, decode_sapiens2_heatmaps, is_confident_person, is_cpu_only, is_rfdetr_detector,
+    is_sapiens2_pointmap, is_sapiens2_pose, needs_dml_patch, pointmap_sample, settle_point_depths,
+    source_to_sapiens2_input, FALLBACK_MIN_SCORE, RFDETR_NMS_IOU, RFDETR_PERSON_THRESHOLD, sapiens2_canvas_rect,
+    sapiens2_coco17, sapiens2_hand_to_openpose, sapiens2_person_rect, sapiens2_to_source,
 };
 
 use half::f16;
@@ -356,6 +355,8 @@ pub fn enumerate_gpu_adapters_sync() -> Vec<GpuAdapterInfo> {
 struct CachedSession {
     session: Session,
     provider: String,
+    /// Sapiens2 系列的大模型：单个会话就占数 GB 显存（内存），同一时刻只留一个。
+    large: bool,
 }
 
 #[derive(Default)]
@@ -418,13 +419,19 @@ impl EngineInner {
         let key = (model_key, norm_ep.to_string(), effective_dev);
 
         if !self.sessions.contains_key(&key) {
-            let env = self.ensure_env(runtime_dll_path)?;
-            let cached = build_session(&env, model_path, norm_ep, effective_dev, dml_patch)?;
-            if self.lru.len() >= MAX_CACHED_SESSIONS {
+            // 先腾后建：最久没用的会话先释放，免得新旧会话同时占着显存把峰值顶上去。
+            // Sapiens2 系列 0.4B 的单个会话在 DirectML 上实测就占约 4 GB（约为权重的两倍多），
+            // 姿势与 pointmap 同时驻留会吃光 8 GB 显卡，所以大模型加载前先放掉别的大模型会话
+            if dml_patch {
+                self.sessions.retain(|_, cached| !cached.large);
+                self.lru.retain(|cached_key| self.sessions.contains_key(cached_key));
+            } else if self.lru.len() >= MAX_CACHED_SESSIONS {
                 if let Some(oldest) = self.lru.pop_front() {
                     self.sessions.remove(&oldest);
                 }
             }
+            let env = self.ensure_env(runtime_dll_path)?;
+            let cached = build_session(&env, model_path, norm_ep, effective_dev, dml_patch)?;
             self.sessions.insert(key.clone(), cached);
             self.lru.push_back(key.clone());
         } else {
@@ -520,6 +527,7 @@ fn build_session(
             return Ok(CachedSession {
                 session,
                 provider: gpu_display_label(gpu_device_id),
+                large: dml_patch,
             });
         }
     }
@@ -535,6 +543,7 @@ fn build_session(
     Ok(CachedSession {
         session: cpu_session,
         provider: "CPU".to_string(),
+        large: dml_patch,
     })
 }
 
@@ -1165,6 +1174,13 @@ fn run_rfdetr_detector(
     })
 }
 
+/// 检测器零命中时的把关：整图兜底出来的「人」得自己拿出足够多的可信关键点，否则判定画面里确实没有人。
+fn drop_unconfident_fallback_people<T>(fallback: bool, people: &mut Vec<T>, body: impl Fn(&T) -> &[Keypoint2D]) {
+    if fallback {
+        people.retain(|person| is_confident_person(body(person), FALLBACK_MIN_SCORE));
+    }
+}
+
 /// 按检测器 ID 分流到 RF-DETR 或 YOLOX。
 #[allow(clippy::too_many_arguments)]
 fn run_person_detector(
@@ -1491,7 +1507,7 @@ fn run_pose2d_pipeline(
 
     if is_sapiens2_pose(model_id) {
         let detection = run_person_detector(state, runtime_dll, det_id, det_path, &rgb, ep_mode, gpu_device_id)?;
-        let (people, provider) = run_sapiens2_pose(
+        let (mut people, provider) = run_sapiens2_pose(
             state,
             runtime_dll,
             model_path,
@@ -1502,6 +1518,7 @@ fn run_pose2d_pipeline(
             ep_mode,
             gpu_device_id,
         )?;
+        drop_unconfident_fallback_people(detection.fallback, &mut people, |person| &person.body);
         return Ok(Pose2DExtractResult {
             width: orig_w,
             height: orig_h,
@@ -1526,6 +1543,7 @@ fn run_pose2d_pipeline(
         people.push(person);
     }
 
+    drop_unconfident_fallback_people(detection.fallback, &mut people, |person| &person.body);
     Ok(Pose2DExtractResult {
         width: orig_w,
         height: orig_h,
@@ -1943,6 +1961,7 @@ fn run_pose3d_pipeline(
         });
     }
 
+    drop_unconfident_fallback_people(detection.fallback, &mut people, |person| &person.body);
     Ok(Pose3DExtractResult {
         width: orig_w,
         height: orig_h,
@@ -2103,6 +2122,7 @@ fn run_pointmap_pipeline(
         });
     }
 
+    drop_unconfident_fallback_people(detection.fallback, &mut people, |person| &person.body);
     Ok(Pose3DExtractResult {
         width: orig_w,
         height: orig_h,
@@ -2434,11 +2454,11 @@ mod tests {
         let rf_small = models_dir.join("detectors").join("rf-detr-small.onnx");
         let sapiens = models_dir.join("pose2d").join("pose_0.4b_fp32.onnx");
         if rf_small.is_file() && sapiens.is_file() {
-            // 新检测器 + 新姿势模型：DirectML 会话加载摘掉 allowzero 的内存副本，外部权重按绝对路径解析
+            // 新检测器 + 新姿势模型：DirectML 会话加载摘掉 allowzero 的内存副本，外部权重按绝对路径解析。
+            // 合成渐变图里没有人：检测器零命中后的整图兜底必须被置信度把关筛掉
             let res = run_pose2d_pipeline(&state, &dll, "sapiens2-pose-0.4b", &sapiens, Some("rf-detr-small"), Some(&rf_small), &sample_img, &tmp_dir, 512, "auto", best_gpu, false).unwrap();
-            let native_len = res.people[0].native.as_ref().map_or(0, |n| n.keypoints.len());
-            println!("Sapiens2 + RF-DETR smoke ok: provider={}, {}ms, people={}, native={native_len}", res.provider, res.elapsed_ms, res.people.len());
-            assert_eq!(native_len, 308);
+            println!("Sapiens2 + RF-DETR smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
+            assert!(res.detector_fallback && res.people.is_empty());
         }
         let rtmw3d = models_dir.join("pose3d").join("rtmw3d-x-384x288.onnx");
         if det_model.is_file() && rtmw3d.is_file() {
@@ -2464,14 +2484,9 @@ mod tests {
                 false,
             )
             .unwrap();
-            let native_len = res.people[0].native.as_ref().map_or(0, |n| n.keypoints.len());
-            println!("Pointmap smoke ok: provider={}, {}ms, people={}, native={native_len}", res.provider, res.elapsed_ms, res.people.len());
-            assert_eq!(native_len, 308);
-            assert!(res.people[0].world15.neck.iter().all(|v| v.is_finite()));
+            println!("Pointmap smoke ok: provider={}, {}ms, people={}", res.provider, res.elapsed_ms, res.people.len());
+            assert!(res.detector_fallback && res.people.is_empty());
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
-
-
-
 }

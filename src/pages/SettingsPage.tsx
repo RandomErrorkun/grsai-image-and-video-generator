@@ -92,6 +92,7 @@ import {
   clampToRange,
   detectAccentPalette,
   effectiveGpuDeviceId,
+  extractionRuntimeChanged,
   filterAccentSwatches,
   getAccentPaletteEntries,
   parseDecimalInput,
@@ -606,7 +607,10 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
         parsedLabelRatio !== null ? parsedLabelRatio : draft.pose_label_area_ratio,
     };
     const saved = settingsToSave(nextDraft);
+    // 换了提取用的模型或计算设备就释放旧会话，旧模型不再占着显存
+    const unloadSessions = extractionRuntimeChanged(saved, (key) => cfg.get(key, DEFAULT_CONFIG[key]));
     for (const [key, value] of Object.entries(saved)) cfg.set(key, value);
+    if (unloadSessions) runAsync(platform.extract.unloadSessions());
     runAsync(
       syncHttpProxy(
         normalizeProxyConfig({

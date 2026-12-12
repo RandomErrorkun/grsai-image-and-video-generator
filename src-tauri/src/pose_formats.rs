@@ -30,6 +30,15 @@ pub const RFDETR_PERSON_THRESHOLD: f32 = 0.3;
 /// DETR 类检测器不做 NMS，偶尔会给出重叠框，按较高的 IoU 阈值去一下重。
 pub const RFDETR_NMS_IOU: f32 = 0.6;
 
+/// 检测器零命中时的把关：整图兜底出来的「人」，身体点上置信度不低于 `FALLBACK_MIN_SCORE` 的
+/// 至少要有 `FALLBACK_MIN_KEYPOINTS` 个，否则判定画面里确实没有人（空图硬凑出来的骨架过不了目检）。
+pub const FALLBACK_MIN_KEYPOINTS: usize = 6;
+pub const FALLBACK_MIN_SCORE: f32 = 0.3;
+
+pub fn is_confident_person(body: &[Keypoint2D], min_score: f32) -> bool {
+    body.iter().filter(|k| k.score >= min_score).count() >= FALLBACK_MIN_KEYPOINTS
+}
+
 /// 原生 308 点序到 COCO17 的下标对照：身体 0-14，右手 21-41（41 为右腕），左手 42-62（62 为左腕）。
 pub const SAPIENS2_TO_COCO17: [usize; 17] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 62, 41, 9, 10, 11, 12, 13, 14];
 /// 原生手部 21 点（指尖在前、手腕在末位）到 OpenPose 手序（手腕、拇指到小指各 4 节）的下标对照。
@@ -436,6 +445,20 @@ mod tests {
         let mut all_low = vec![point(0.0, 0.1, [0.0, 0.0, 2.0]), point(0.0, 0.1, [0.0, 0.0, 8.0]), point(0.0, 0.1, [0.0, 0.0, 4.0])];
         settle_point_depths(&mut all_low, 0.3);
         assert!(all_low.iter().all(|(_, p)| p[2] == 4.0));
+    }
+
+    #[test]
+    fn keeps_a_fallback_person_only_with_enough_confident_keypoints() {
+        let body = |confident: usize| -> Vec<Keypoint2D> {
+            (0..18)
+                .map(|i| Keypoint2D { x: i as f32, y: 0.0, score: if i < confident { 0.8 } else { 0.09 } })
+                .collect()
+        };
+        // 空图上硬凑出来的低置信度骨架不算人；6 个可信点刚好过线
+        assert!(!is_confident_person(&body(0), FALLBACK_MIN_SCORE));
+        assert!(!is_confident_person(&body(5), FALLBACK_MIN_SCORE));
+        assert!(is_confident_person(&body(6), FALLBACK_MIN_SCORE));
+        assert!(is_confident_person(&body(17), FALLBACK_MIN_SCORE));
     }
 
     #[test]

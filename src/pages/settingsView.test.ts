@@ -3,6 +3,7 @@ import type { ConfigValue } from "../core/config";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   ACCENT_PALETTE_IDS,
+  EXTRACTION_RUNTIME_KEYS,
   FONT_FAMILIES,
   FONT_SIZE_RANGE,
   accentPaletteHasSearch,
@@ -10,6 +11,7 @@ import {
   clampToRange,
   detectAccentPalette,
   effectiveGpuDeviceId,
+  extractionRuntimeChanged,
   filterAccentSwatches,
   getAccentPaletteEntries,
   parseDecimalInput,
@@ -29,6 +31,22 @@ function storeOf(data: Record<string, unknown>): SettingsReader {
     get: (key, fallback) => (Object.prototype.hasOwnProperty.call(data, key) ? (data[key] as ConfigValue | null) : fallback),
   };
 }
+
+describe("extraction runtime keys", () => {
+  it("releases inference sessions only when an extraction model or device changed", () => {
+    const draft = { ...DEFAULT_CONFIG } as unknown as SettingsDraft;
+    const previous = (key: (typeof EXTRACTION_RUNTIME_KEYS)[number]) => DEFAULT_CONFIG[key];
+    expect(extractionRuntimeChanged(draft, previous)).toBe(false);
+    expect(extractionRuntimeChanged({ ...draft, extract_pose2d_model: "sapiens2-pose-0.4b" }, previous)).toBe(true);
+    expect(extractionRuntimeChanged({ ...draft, extract_gpu_device_id: (draft.extract_gpu_device_id ?? 0) + 1 }, previous)).toBe(true);
+    // 与推理会话无关的设置改了不释放
+    expect(extractionRuntimeChanged({ ...draft, text_font_size: 99, output_folder: "D:/out" }, previous)).toBe(false);
+    // 名单里的键都必须是真实存在的提取类配置键
+    for (const key of EXTRACTION_RUNTIME_KEYS) {
+      expect(key in DEFAULT_CONFIG).toBe(true);
+    }
+  });
+});
 
 describe("clampToRange", () => {
   it.each([
