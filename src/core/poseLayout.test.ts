@@ -1,16 +1,31 @@
 import { describe, expect, it } from "vitest";
+import type { Keypoint2D } from "./extractTypes";
 import { UNITS_PER_METER, planPoseLayout } from "./poseLayout";
 
 const size = { width: 1000, height: 800 };
 // 拍摄镜头离取景目标 4.5 米；人偶在镜头里的大小 = zoom × 4.5 / (4.5 + 后退的米数)
 const apparentZoom = (placement: { zoom: number; z: number }) =>
   (placement.zoom * 4.5) / (4.5 - placement.z / UNITS_PER_METER);
-// 人偶在镜头里的横向位置（折算到取景目标平面上的米数）
-const apparentX = (placement: { x: number; z: number }) =>
-  (placement.x / UNITS_PER_METER) * (4.5 / (4.5 - placement.z / UNITS_PER_METER));
+
+/** 18 点身体骨架：只给出用到的点（序号 2 右肩、5 左肩、8 右髋、11 左髋），其余置信度为 0。 */
+function body(points: Partial<Record<number, [number, number]>>): Keypoint2D[] {
+  return Array.from({ length: 18 }, (_, index) => {
+    const point = points[index];
+    return point ? { x: point[0], y: point[1], score: 0.8 } : { x: 0, y: 0, score: 0 };
+  });
+}
+/** 正对镜头站直的人：两肩、两髋各自水平，躯干长 `torso` 像素。 */
+function standing(axisX: number, shoulderY: number, torso: number, shoulderHalf = 30, hipHalf = 18): Keypoint2D[] {
+  return body({
+    5: [axisX + shoulderHalf, shoulderY],
+    2: [axisX - shoulderHalf, shoulderY],
+    11: [axisX + hipHalf, shoulderY + torso],
+    8: [axisX - hipHalf, shoulderY + torso],
+  });
+}
 
 describe("pose layout", () => {
-  it("estimates left, right, near and far from 2D boxes alone", () => {
+  it("estimates left, right, near and far from boxes alone when there are no keypoints", () => {
     const [left, right, far] = planPoseLayout(
       [
         { bbox: [100, 200, 300, 700] }, // 左边，最高（前排）
@@ -39,9 +54,78 @@ describe("pose layout", () => {
     expect(back!.z).toBeCloseTo(-40);
     expect(apparentZoom(back!)).toBeCloseTo(0.5);
     expect(back!.x).toBeCloseTo(10.7, 1);
-    // 镜头里的横向位置与照片一致：离中轴 200 像素 = 2/3 个身长，按远近折算
-    expect(apparentX(back!)).toBeCloseTo(((200 / 300) * 1.7 * 0.5));
-    expect(apparentX(front!)).toBeCloseTo((-250 / 700) * 1.7);
+  });
+
+  it("takes the body axis from shoulders and hips when the box is cut off by an arm on a neighbour", () => {
+    // 三人肩膀贴肩膀，身体中轴各隔 127 像素（0.43 个身长）。左边那人搭出去的手臂被算给了旁边的人，
+    // 检测框在那一侧被截断，框中心因此向左偏了 115 像素
+    const trio = [
+      { bbox: [70, 100, 300, 600], body: standing(300, 190, 150) },
+      { bbox: [250, 100, 604, 600], body: standing(427, 190, 150) },
+      { bbox: [380, 100, 728, 600], body: standing(554, 190, 150) },
+    ];
+    const [left, middle, right] = planPoseLayout(trio, { width: 1000, height: 1000 });
+    // 中轴取肩髋中点：三人相距各 0.43 米，肩宽 0.4 米的人偶正好肩贴肩
+    expect(left!.x).toBeCloseTo(-6.8);
+    expect(middle!.x).toBeCloseTo(-2.482);
+    expect(right!.x).toBeCloseTo(1.836);
+    expect(middle!.x - left!.x).toBeCloseTo(right!.x - middle!.x);
+    expect(left!.z).toBe(0);
+    expect(left!.zoom).toBe(1);
+    // 没有关键点时只能退回框中心：左与中被拉到 0.82 米
+    const [boxed] = planPoseLayout(trio.map(({ body: _body, ...person }) => person), { width: 1000, height: 1000 });
+    expect(boxed!.x).toBeCloseTo(-10.71);
+  });
+
+  it("stops using the box height as height when the lower body is hidden", () => {
+    // 三人下半身被前景挡住：框高只有躯干长的两倍上下（站直的全身约 3.7 倍），按框高量会把横向距离整个放大
+    const [a, b, c] = planPoseLayout(
+      [
+        { bbox: [100, 100, 420, 400], body: standing(200, 200, 160) },
+        { bbox: [270, 100, 480, 390], body: standing(375, 200, 150) },
+        { bbox: [440, 100, 725, 385], body: standing(545, 200, 150) },
+      ],
+      { width: 1000, height: 1000 },
+    );
+    // 没有人框完整：统一按站直全身的经验倍数 3.7 把躯干长换算成身高，592 / 555 / 555 像素
+    expect(a!.x).toBeCloseTo(-8.615);
+    expect(b!.x).toBeCloseTo(-3.829);
+    expect(c!.x).toBeCloseTo(1.378);
+    // 后两人比第一人矮 6%，退到 0.3 米外；人偶等高，大小差别全由远近产生
+    expect(a!.z).toBe(0);
+    expect(b!.z).toBeCloseTo(-3);
+    expect(b!.zoom).toBe(1);
+  });
+
+  it("converts a seated person with the standing person's measured box-to-torso ratio", () => {
+    const [standing_, seated] = planPoseLayout(
+      [
+        { bbox: [50, 100, 550, 625], body: standing(300, 200, 150) }, // 框高是躯干长的 3.5 倍：全身都在框里
+        { bbox: [560, 150, 840, 430], body: standing(700, 200, 150) }, // 坐着，框高不到躯干长的两倍
+      ],
+      { width: 1000, height: 1000 },
+    );
+    // 两人躯干一样长：坐着的人同样高，只是没站直，不该被判成更远或更小
+    expect(standing_!.z).toBe(0);
+    expect(seated!.z).toBe(0);
+    expect(seated!.zoom).toBe(1);
+    expect(standing_!.x).toBeCloseTo(-6.476);
+    expect(seated!.x).toBeCloseTo(6.476);
+  });
+
+  it("falls back to the box centre for the axis when only one side is measured", () => {
+    // 只测到左肩与左髋：躯干照量，中轴没有着落，退回框中心
+    const [person] = planPoseLayout(
+      [
+        {
+          bbox: [200, 100, 400, 400],
+          body: body({ 5: [300, 200], 11: [310, 350] }),
+        },
+      ],
+      { width: 1000, height: 1000 },
+    );
+    // 框高 300 不到躯干长 150.3 的 2.6 倍：身高像素取 150.3 × 3.7
+    expect(person!.x).toBeCloseTo(-6.113);
   });
 
   it("keeps neighbours that touch in the photo adjacent", () => {

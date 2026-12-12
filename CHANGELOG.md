@@ -8,7 +8,7 @@ All notable changes to **Grsai Image and Video Generator** are documented in thi
 - **Numbers on skeleton images**: when two or more people are detected, the skeleton view numbers each person above their head. The preview, the copy, the saved file and the image sent to the image, video and comic reference areas all carry the same numbers, sized by the same area-ratio rule as the puppet index of Pose Studio. A "Number people in output" switch turns them off. Depth maps cannot be numbered this way.
 
 ### Changed
-- 2D placement keeps people who touch in the photo adjacent. Lateral positions are measured in each person's own body heights, so neighbours with an arm around a shoulder stay neighbours instead of being pulled apart. Everyone is treated as equal height, so differences in size come from distance alone.
+- 2D placement keeps people who touch in the photo adjacent. The body axis is taken from the shoulders and hips instead of the detector box, because the box is cut short where an arm rests on a neighbour and its centre drifts away from the body. When the lower body is cropped or hidden the box height no longer counts as height and the torso length is converted instead. Everyone is treated as equal height, so differences in size come from distance alone.
 - Applying poses to several puppets fits the camera once at the end instead of after every puppet.
 
 ### Fixed
