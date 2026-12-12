@@ -17,7 +17,7 @@ import {
 } from "../core/posePalettes";
 import type { PoseAssignPlan } from "../core/poseAssign";
 import type { ProjectedPoseCharacter } from "../core/posePrompt";
-import { planPoseLayout } from "../core/poseLayout";
+import { UNITS_PER_METER, planPoseLayout } from "../core/poseLayout";
 import {
   body18ToLiftPoints,
   scaleWorldPoseToMannequin,
@@ -104,7 +104,10 @@ function rotationsOnly(pose: Record<string, unknown> | null): Record<string, unk
   return copy;
 }
 
-/** 根据新增角色的顺序生成不重叠的默认 X/Z 站位。 */
+/**
+ * 根据新增角色的顺序生成不重叠的默认 X/Z 站位。
+ * 相邻两人间隔 0.72 米；人偶场景以分米建模，所以要换成场景单位再下发（见 `poseLayout`）。
+ */
 function defaultSpawnTransform(index: number): PoseTransform {
   if (index === 0) return { ...DEFAULT_POSE_TRANSFORM };
   const ring = Math.floor((index - 1) / 4);
@@ -113,7 +116,7 @@ function defaultSpawnTransform(index: number): PoseTransform {
   const rank = Math.floor(slot / 2) + 1;
   const x = side * (0.72 * rank + ring * 0.28);
   const z = -ring * 0.65;
-  return { x, y: 0, z, zoom: 1 };
+  return { x: x * UNITS_PER_METER, y: 0, z: z * UNITS_PER_METER, zoom: 1 };
 }
 
 export class PoseEngine {
@@ -420,7 +423,7 @@ export class PoseEngine {
           id,
           label,
           color,
-          transform: { ...prev.transform, x: prev.transform.x + 0.72 },
+          transform: { ...prev.transform, x: prev.transform.x + 0.72 * UNITS_PER_METER },
         }
       : {
           id,
@@ -867,8 +870,9 @@ export class PoseEngine {
     }
 
     if (firstApplied >= 0) this.switchCharacter(firstApplied);
-    // 排完站位后统一取景，保证所有人偶都在画面里（setActiveTransform 会关掉自动取景）
-    if (this.autoFit || placed) this.fitAllCharacters(false);
+    // 排完站位后统一取景，保证所有人偶都在画面里（setActiveTransform 会关掉自动取景）；
+    // 排布会把人偶挪出好几米，视口也一并跟过去，免得两边的人偶落在视野外
+    if (this.autoFit || placed) this.fitAllCharacters(placed);
     this.callbacks.onStateChange();
     this.callbacks.onPreviewInvalidated();
     return applied;
@@ -1142,9 +1146,9 @@ export class PoseEngine {
         .add(up.clone().multiplyScalar(-mid.y * halfH));
       active.transform = {
         ...active.transform,
-        x: Math.max(-15, Math.min(15, active.transform.x + shift.x)),
+        x: Math.max(-50, Math.min(50, active.transform.x + shift.x)),
         y: Math.max(-15, Math.min(15, active.transform.y + shift.y)),
-        z: Math.max(-15, Math.min(15, active.transform.z + shift.z)),
+        z: Math.max(-40, Math.min(40, active.transform.z + shift.z)),
       };
       this.viewer.setActiveCharacterAppearance({
         color: active.color.hex,

@@ -5,7 +5,10 @@ All notable changes to **Grsai Image and Video Generator** are documented in thi
 ## [0.3.2] - 2026-12-12
 
 ### Added
-- **Puppets placed as in the photo**: the pose assignment dialog has a "Place puppets as in the photo" switch, on by default. When two or more poses are applied, each puppet gets the left/right position, the near/far depth and the relative size of its person. With 2D boxes alone these follow perspective (larger means nearer); with a Sapiens2 pointmap result the backend also reports each person's metric hip position and torso length, so depth and body size come from real measurements. Applying a single pose leaves the puppet where the user put it.
+- **Puppets placed as in the photo**: the pose assignment dialog has a "Place puppets as in the photo" switch, on by default. When two or more poses are applied, each puppet gets the left/right position, the near/far depth and the relative size of its person, and the viewport refits so every puppet is on screen. With 2D boxes alone these follow perspective (larger means nearer); with a Sapiens2 pointmap result the backend also reports each person's metric hip position and torso length, so depth and body size come from real measurements. Applying a single pose leaves the puppet where the user put it.
+
+### Fixed
+- Puppets no longer pile up in one spot. The scene is modelled in decimetres (a puppet is about 17 units tall), and both the placement above and the default spawn offsets of new puppets were calculated as if one unit were one metre, ten times too small.
 
 ## [0.3.1] - 2026-12-12
 

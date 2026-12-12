@@ -1937,9 +1937,9 @@ export default function PosePage({ active }: PosePageProps) {
                     {(
                       [
                         ["zoom", "pose.transform.scale", 0.2, 4, 0.05, 1],
-                        ["x", "pose.transform.x", -15, 15, 0.05, 0],
+                        ["x", "pose.transform.x", -50, 50, 0.05, 0],
                         ["y", "pose.transform.y", -15, 15, 0.05, 0],
-                        ["z", "pose.transform.z", -15, 15, 0.05, 0],
+                        ["z", "pose.transform.z", -40, 40, 0.05, 0],
                       ] as const
                     ).map(([key, labelKey, min, max, step, defVal]) => (
                       <div
