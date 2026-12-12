@@ -2,6 +2,25 @@
 
 All notable changes to **Grsai Image and Video Generator** are documented in this file.
 
+## [0.3.1] - 2026-12-12
+
+### Added
+- **RF-DETR person detectors**: Small / Medium / Large with one-click download; X-Large / XX-Large as manual-download entries (link shown, no in-app download) under the Roboflow Platform Model License. Any detector can be paired with any top-down pose model.
+- **Meta Sapiens2 pose (0.4B / 0.8B / 1B)**: 308 keypoints with hands and face. The native skeleton is kept and drawn by default; a "Native skeleton" switch renders, copies, saves and sends the OpenPose style instead. Poses sent to 3D puppets are always converted.
+- **Meta Sapiens2 pointmap (0.4B / 0.8B / 1B / 5B INT8)** as 3D pose backends: whole-image metric depth sampled at the keypoints of the selected 2D pose model. The 5B INT8 build runs on CPU only.
+- **Pose assignment dialog in Pose Studio**: multi-person extraction opens one dialog where each pose goes to an existing puppet, a new puppet or nowhere, with presets.
+- **Multi-file model support**: download, resume, SHA-256 verification and deletion handle the `.onnx` + `.onnx.data` pairs; model cards state the measured VRAM needs.
+
+### Changed
+- Sessions are dispatched by model id, so the detector and pose model are chosen independently.
+- Session cache keeps at most one large Sapiens2 session at a time and frees the oldest session before building a new one. Saving settings releases inference sessions whenever an extraction model or the compute device changes, so old models no longer stay in VRAM.
+- When the detector finds nobody and the whole-image fallback yields no confident keypoints, the result reports 0 people instead of a made-up skeleton.
+
+### Fixed
+- Extract page person checkboxes: unchecking the last checked pose now shows nothing, and copy / save / send are blocked with a warning, instead of re-checking everyone.
+- A stale GPU index no longer makes every detector silently fall back to one whole-image pose; YOLO11s-Pose works again (its input is 480x640, not square); detector fallback and degenerate output are reported.
+- Pose Studio quick extraction passes the detector id, so RF-DETR is decoded correctly there too.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

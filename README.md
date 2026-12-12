@@ -19,8 +19,8 @@
   - 支持一键导出姿势参考图与 Markdown 身份锚定提示词并发送到图像/视频生成页；支持在工具栏直接从照片原地提取 3D/2D 姿势并套用到当前人偶；姿势工程保存在程序同级 `poses/` 目录并支持多级带空格子目录分类。
 - **本地 AI 提取工作台（Extract）**
   - 采用 Rust 后端动态加载 `onnxruntime.dll`（Windows DirectML GPU 加速 + CPU 自动兜底），不下载本地模型时依然保持干净的单 `.exe` 配布。
-  - 支持 **单目深度图（Depth Anything V2 Small/Base/Large FP16）**、**2D OpenPose 骨架（DWPose 133 点身体+手+脸 / YOLO11s-Pose 轻量 17 点）** 与 **3D 全身姿势（RTMW3D-X 133 点 3D 世界坐标）** 提取。
-  - 2D/3D 骨架与深度反色均支持毫秒级实时预览调整（开关身体/双手/面部、叠加原图、置信度阈值、多人筛选），并支持一键发送结果图到图像/视频/漫画生成页参考图区，或直接将 3D/2D 姿势映射到 3D 姿势页的人偶上（默认映射序号最前的角色 A，支持多人依次应用）。
+  - 支持 **单目深度图（Depth Anything V2 Small/Base/Large FP16）**、**2D 姿势骨架（Meta Sapiens2 Pose 308 点原生骨架可切换为 OpenPose 样式 / DWPose 133 点身体+手+脸 / YOLO11s-Pose 轻量 17 点）**、**3D 全身姿势（Meta Sapiens2 Pointmap 逐像素深度采样 / RTMW3D-X 133 点 3D 世界坐标）** 与 **人体检测器（YOLOX-S/L、RF-DETR Small/Medium/Large）** 提取。
+  - 2D/3D 骨架与深度反色均支持毫秒级实时预览调整（开关身体/双手/面部、叠加原图、置信度阈值、多人逐人勾选），并支持一键发送结果图到图像/视频/漫画生成页参考图区，或直接将 3D/2D 姿势套用到 3D 姿势工坊的人偶上（单人直接套到当前人偶；多人弹出指派对话框，可逐人指定现有人偶、新建人偶或不套用）。
   - 提取与缩放过程不写入历史记录数据库，且默认纯内存运行不污染 `input/` 目录（可在「设置 → 图像缩放 / 提取相关」中按需开启自动归档至 `input/YYYY-MM-DD/`，也可随时点击「保存到输出目录」手动落盘）。
 - **高保真图像缩放与分流网络代理**
   - 内置 Rust SIMD **Lanczos3** 高保真等比缩小（自动 EXIF 方向旋正、保留 PNG Alpha 通道、自动豁免 GIF 动图与 SVG），支持在设置中分别配置「上传参考图最长边上限（默认 4096px）」与「本地提取最长边上限（默认 2048px）」，各上传区均提供独立复选框随时切换，绝不修改原图。
@@ -53,17 +53,26 @@
 │   └── onnxruntime.dll                       # Windows x64 DirectML 版 ONNX Runtime (v1.22.0)
 ├── detectors/
 │   ├── yolox_s.onnx                          # 轻量多人检测器 (~35 MB，供 DWPose 2D 与 RTMW3D 3D 共用)
-│   └── yolox_l.onnx                          # 高精多人检测器 (~207 MB，可选，供 2D/3D 共用)
+│   ├── yolox_l.onnx                          # 高精多人检测器 (~207 MB，可选，供 2D/3D 共用)
+│   ├── rf-detr-small.onnx                    # RF-DETR Small 人体检测器 (~114 MB，对二次元素材更稳)
+│   ├── rf-detr-medium.onnx                   # RF-DETR Medium 人体检测器 (~121 MB)
+│   ├── rf-detr-large-2026.onnx               # RF-DETR Large 人体检测器 (~122 MB)
+│   └── rf-detr-xlarge.onnx / rf-detr-xxlarge.onnx   # 大型号，仅手动下载 (Roboflow 平台许可)
 ├── depth/
 │   ├── depth-anything-v2-small-fp16.onnx     # Depth Anything V2 Small FP16 (~50 MB，默认推荐)
 │   ├── depth-anything-v2-base-fp16.onnx      # Depth Anything V2 Base FP16 (~195 MB，高精细节)
 │   └── depth-anything-v2-large-fp16.onnx     # Depth Anything V2 Large FP16 (~669 MB，旗舰精度)
 ├── pose2d/
-│   ├── dw-ll_ucoco_384.onnx                  # DWPose 全身 133 点（身体+双手+人脸，~134 MB，需配合 detectors）
-│   └── yolo11s-pose.onnx                     # YOLO11s-Pose 单文件轻量 17/18 点（~38 MB，无需 detector）
-└── pose3d/
-    └── rtmw3d-x-384x288.onnx                 # RTMW3D-X 全身 133 点 3D 世界坐标（~270 MB，需配合 detectors）
+│   ├── dw-ll_ucoco_384.onnx                  # DWPose 全身 133 点（身体+双手+人脸，~134 MB，需配合 detectors)
+│   ├── yolo11s-pose.onnx                     # YOLO11s-Pose 单文件轻量 17/18 点（~38 MB，无需 detector）
+│   └── pose_0.4b_fp32.onnx + .onnx.data      # Meta Sapiens2 姿势 308 点（另有 0.8b / 1b，图与权重两个文件都要放，需配合 detectors）
+├── pose3d/
+│   └── rtmw3d-x-384x288.onnx                 # RTMW3D-X 全身 133 点 3D 世界坐标（~270 MB，需配合 detectors）
+└── pointmap/
+    └── pointmap_0.4b_fp32.onnx + .onnx.data  # Meta Sapiens2 逐像素 3D 深度（另有 0.8b / 1b / 5b_int8，需配合 detectors 与 2D 姿势模型）
 ```
+
+> **显存提示**：Sapiens2 系列在 DirectML 上的单个会话占用远大于模型文件体积（0.4B 姿势约 3.4 GB、0.4B pointmap 约 7.5 GB 显存）。应用同一时刻只保留一个大模型会话，保存设置更换提取模型或计算设备后会自动释放旧会话；显存不够时自动改用 CPU（速度会明显变慢）。`pointmap_5b_int8` 只走 CPU。
 
 ### 手动下载官方直链对照表
 
@@ -80,6 +89,18 @@
 | `pose2d/dw-ll_ucoco_384.onnx` | ~134 MB | `https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx` | 全身 133 点 2D 姿势，需配合 `detectors/` |
 | `pose2d/yolo11s-pose.onnx` | ~38 MB | `https://huggingface.co/unileon-robotics/YOLO11-ONNX/resolve/main/yolo11s-pose.onnx` | 轻量单文件 17 点 2D 姿势，无需 detector |
 | `pose3d/rtmw3d-x-384x288.onnx` | ~270 MB | `https://huggingface.co/Soykaf/RTMW3D-x/resolve/main/onnx/rtmw3d-x_8xb64_cocktail14-384x288-b0a0eab7_20240626.onnx` | 下载后需重命名为 `rtmw3d-x-384x288.onnx`，需配合 `detectors/` |
+| `detectors/rf-detr-small.onnx` | ~114 MB | `https://huggingface.co/PierreMarieCurie/rf-detr-onnx/resolve/main/rf-detr-small.onnx` | RF-DETR 人体检测器，对二次元素材更稳；供 2D/3D 共用 |
+| `detectors/rf-detr-medium.onnx` | ~121 MB | `https://huggingface.co/PierreMarieCurie/rf-detr-onnx/resolve/main/rf-detr-medium.onnx` | 同上 |
+| `detectors/rf-detr-large-2026.onnx` | ~122 MB | `https://huggingface.co/PierreMarieCurie/rf-detr-onnx/resolve/main/rf-detr-large-2026.onnx` | 同上，精度更高 |
+| `detectors/rf-detr-xlarge.onnx` | ~458 MB | `https://huggingface.co/PierreMarieCurie/rf-detr-onnx/resolve/main/rf-detr-xlarge.onnx` | **仅手动下载**：Roboflow 平台模型许可（非 Apache 2.0），使用前请自行阅读条款 |
+| `detectors/rf-detr-xxlarge.onnx` | ~460 MB | `https://huggingface.co/PierreMarieCurie/rf-detr-onnx/resolve/main/rf-detr-xxlarge.onnx` | 同上 |
+| `pose2d/pose_0.4b_fp32.onnx` + `.onnx.data` | ~1.7 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pose/pose_0.4b_fp32.onnx` | Meta Sapiens2 姿势 308 点，图与 `.onnx.data` 权重两个文件都要下；需配合 `detectors/`；Sapiens2 License |
+| `pose2d/pose_0.8b_fp32.onnx` + `.onnx.data` | ~3.4 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pose/pose_0.8b_fp32.onnx` | 同上，更准 |
+| `pose2d/pose_1b_fp32.onnx` + `.onnx.data` | ~6.1 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pose/pose_1b_fp32.onnx` | 同上，最准，建议大显存显卡 |
+| `pointmap/pointmap_0.4b_fp32.onnx` + `.onnx.data` | ~2.1 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pointmap/pointmap_0.4b_fp32.onnx` | Meta Sapiens2 逐像素 3D 深度，图与 `.onnx.data` 权重两个文件都要下；需配合 `detectors/` 与 2D 姿势模型；Sapiens2 License |
+| `pointmap/pointmap_0.8b_fp32.onnx` + `.onnx.data` | ~3.9 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pointmap/pointmap_0.8b_fp32.onnx` | 同上，更准，建议大显存显卡 |
+| `pointmap/pointmap_1b_fp32.onnx` + `.onnx.data` | ~6.5 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pointmap/pointmap_1b_fp32.onnx` | 同上，最准，建议大显存显卡 |
+| `pointmap/pointmap_5b_int8.onnx` + `.onnx.data` | ~6.2 GB | `https://huggingface.co/WeReCooking/sapiens2-onnx/resolve/main/pointmap/pointmap_5b_int8.onnx` | int8 量化版，只走 CPU，较慢且吃内存 |
 
 > **静默完整性校验说明**：应用扫描 `models/` 时会在后台静默尝试获取远端官方 LFS SHA-256（`x-linked-etag`）进行核对；若因离线、网络波动或镜像站未返回校验头导致无法校验，默认视为**本地可用**且不拦截使用（仅在文件实际损坏导致推理失败时弹出明确报错）。
 

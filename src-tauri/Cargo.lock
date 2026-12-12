@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "grsai-image-and-video-generator"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "brotli 7.0.0",
  "chrono",
