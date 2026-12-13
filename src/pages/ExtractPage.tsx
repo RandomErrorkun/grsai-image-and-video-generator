@@ -25,6 +25,7 @@ import { notice, noticeDetectorIssue } from "../components/Notice";
 import { SegmentedHeader } from "../components/SegmentedHeader";
 import { DEFAULT_CONFIG } from "../core/config";
 import type { PoseAssignTarget } from "../core/poseAssign";
+import { MAX_POSE_CHARACTERS } from "../core/posePalettes";
 import {
   EMPTY_PEOPLE_SELECTION,
   type PeopleSelection,
@@ -257,31 +258,27 @@ export default function ExtractPage() {
     });
   }, []);
 
+  // 原图解码完成后自增版本号，驱动主绘制 effect 用最新状态重绘（避免 img.onload 闭包读到过期维度/选区）
+  const [sourceImgVersion, setSourceImgVersion] = useState(0);
+
   useEffect(() => {
     if (!sourcePath) {
       sourceImgRef.current = null;
       return;
     }
+    let cancelled = false;
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.src = platform.media.url(sourcePath);
     img.onload = () => {
+      if (cancelled) return;
       sourceImgRef.current = img;
-      // 如果当前正处于叠加原图状态，重绘一次
-      if (canvasRef.current && activePoseDims.w > 0) {
-        renderOpenPoseCanvas(
-          canvasRef.current,
-          activePoseDims.w,
-          activePoseDims.h,
-          activePosePeople,
-          { ...renderOpts, selectedPeople },
-          img,
-          showBadges,
-          personLabels,
-        );
-      }
+      setSourceImgVersion((v) => v + 1);
     };
     sourceImgRef.current = img;
+    return () => {
+      cancelled = true;
+    };
   }, [sourcePath]);
 
   // 实时重绘 2D / 3D 骨架预览 Canvas
@@ -298,7 +295,7 @@ export default function ExtractPage() {
       showBadges,
       personLabels,
     );
-  }, [previewTab, activePoseDims, activePosePeople, renderOpts, selectedPeople, showBadges, personLabels]);
+  }, [previewTab, activePoseDims, activePosePeople, renderOpts, selectedPeople, showBadges, personLabels, sourceImgVersion]);
 
   const checkMissingAndWarn = async (modelId: string): Promise<boolean> => {
     await refreshLocalModels({ verifyOnline: false });
@@ -608,12 +605,13 @@ export default function ExtractPage() {
       notice("warning", t("common.warning"), t("extract.no_pose_to_apply"));
       return;
     }
-    // 全部人物原样带过去（编号与预览一致），勾选结果作为指派对话框的初始目标：勾选的依次套用，未勾选的不应用
+    // 全部人物原样带过去（编号与预览一致），按 source.people 自身解析勾选状态（避免在原图/深度图视图下被判成全跳过），
+    // 并按 MAX_POSE_CHARACTERS 截断默认顺位
+    const checked = resolveCheckedPeople(peopleSelection, source.people);
     let rank = 0;
-    const targets: PoseAssignTarget[] = source.people.map((_person, i) => {
-      const selected = selectedPeople.includes(i);
-      return selected ? rank++ : "skip";
-    });
+    const targets: PoseAssignTarget[] = source.people.map((_person, i) =>
+      checked.includes(i) && rank < MAX_POSE_CHARACTERS ? rank++ : "skip",
+    );
     const preview = {
       targets,
       label: sourcePath ? platform.paths.basename(sourcePath) : "Extract",
@@ -804,6 +802,10 @@ export default function ExtractPage() {
                     step={0.05}
                     value={renderOpts.scoreThreshold}
                     aria-label={t("extract.opt_threshold")}
+                    title={t("pose.slider_dblclick_reset")}
+                    onDoubleClick={() =>
+                      setRenderOpts((o) => ({ ...o, scoreThreshold: DEFAULT_OPENPOSE_RENDER_OPTIONS.scoreThreshold }))
+                    }
                     onChange={(_e, data) => setRenderOpts((o) => ({ ...o, scoreThreshold: data.value }))}
                   />
                 </div>

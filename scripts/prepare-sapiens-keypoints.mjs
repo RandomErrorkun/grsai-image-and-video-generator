@@ -9,7 +9,9 @@ const kpStart = src.lastIndexOf("keypoint_info={");
 const skStart = src.indexOf("skeleton_info={", kpStart);
 if (kpStart < 0 || skStart < 0) throw new Error("keypoint_info / skeleton_info blocks not found");
 const kpBlock = src.slice(kpStart, skStart);
-const skBlock = src.slice(skStart, src.indexOf("\n    }", skStart));
+const skEnd = src.indexOf("\n    }", skStart);
+if (skEnd < 0) throw new Error("skeleton_info closing brace not found");
+const skBlock = src.slice(skStart, skEnd);
 
 const keypointRe = /(\d+):\s*dict\(\s*name="([^"]+)",\s*id=(\d+),\s*color=\[([^\]]+)\],\s*type="[^"]*",\s*swap="([^"]*)"/g;
 const entries = [];
@@ -45,7 +47,11 @@ for (let id = 0; id < 308; id += 1) {
   if (!e) throw new Error(`missing final keypoint ${id}`);
   names.push(e.name);
   colors.push(hex(e.color));
-  if (e.swap) swap.push([id, byName.get(e.swap)]);
+  if (e.swap) {
+    const swapId = byName.get(e.swap);
+    if (swapId === undefined) throw new Error(`unknown swap target ${e.swap} for ${e.name}`);
+    swap.push([id, swapId]);
+  }
 }
 
 const linkRe = /(\d+):\s*dict\(\s*link=\(\s*"([^"]+)",\s*"([^"]+)"\s*\),\s*id=(\d+),\s*color=\[([^\]]+)\]/g;
@@ -60,7 +66,11 @@ for (const m of skBlock.matchAll(linkRe)) {
 }
 if (links.length !== 65) throw new Error(`expected 65 skeleton links, got ${links.length}`);
 
-const name = (n) => byName.get(n);
+const name = (n) => {
+  const id = byName.get(n);
+  if (id === undefined) throw new Error(`missing COCO17 keypoint ${n}`);
+  return id;
+};
 const coco17 = ["nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"].map(name);
 const fingers = ["thumb", "forefinger", "middle_finger", "ring_finger", "pinky_finger"];
 const handToOpenPose = [20];

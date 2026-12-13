@@ -124,6 +124,9 @@ pub fn decode_sapiens2_heatmaps(
         return Err(format!("Unexpected Sapiens2 heatmap shape: {shape:?}"));
     }
     let (count, hm_h, hm_w) = (shape[1], shape[2], shape[3]);
+    if hm_h == 0 || hm_w == 0 {
+        return Err(format!("Unexpected Sapiens2 heatmap layout: {count} keypoints, {hm_w}x{hm_h} cells"));
+    }
     let plane = hm_h * hm_w;
     if count != SAPIENS2_KEYPOINT_COUNT || data.len() < count * plane {
         return Err(format!(
@@ -140,8 +143,9 @@ pub fn decode_sapiens2_heatmaps(
             }
         }
         pts.push(Keypoint2D {
-            x: ((best_i % hm_w) as f32 + 0.5) * input_w as f32 / hm_w as f32,
-            y: ((best_i / hm_w) as f32 + 0.5) * input_h as f32 / hm_h as f32,
+            // 像素中心坐标系（与 resample_rect_tensor / sapiens2_to_source 对齐）
+            x: ((best_i % hm_w) as f32 + 0.5) * input_w as f32 / hm_w as f32 - 0.5,
+            y: ((best_i / hm_w) as f32 + 0.5) * input_h as f32 / hm_h as f32 - 0.5,
             score: if best_v.is_finite() { best_v.clamp(0.0, 1.0) } else { 0.0 },
         });
     }
@@ -161,16 +165,17 @@ pub fn sapiens2_person_rect(bbox: [f32; 4], input_w: usize, input_h: usize) -> [
     [cx - rw * 0.5, cy - rh * 0.5, rw, rh]
 }
 
-/// 整图兜底的矩形：等比缩放后居中放进模型输入（出界部分补黑）。
+/// 整图 letterbox 矩形 `[left, top, rw, rh]`（原图坐标）：
+/// 保持模型输入宽高比 `input_w / input_h` 完整包住整张原图，出界部分由重采样补黑。
 pub fn sapiens2_canvas_rect(width: u32, height: u32, input_w: usize, input_h: usize) -> [f32; 4] {
-    let ratio = (input_w as f32 / width.max(1) as f32).min(input_h as f32 / height.max(1) as f32);
-    let (rw, rh) = (width as f32 * ratio, height as f32 * ratio);
-    [
-        (width as f32 - rw) * 0.5,
-        (height as f32 - rh) * 0.5,
-        rw.max(1.0),
-        rh.max(1.0),
-    ]
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let aspect = input_w.max(1) as f32 / input_h.max(1) as f32;
+    let (rw, rh) = if w > aspect * h {
+        (w, w / aspect)
+    } else {
+        (h * aspect, h)
+    };
+    [(w - rw) * 0.5, (h - rh) * 0.5, rw, rh]
 }
 
 /// 模型输入像素坐标换算回原图坐标。
@@ -208,9 +213,9 @@ pub fn pointmap_sample(
     if h == 0 || w == 0 || data.len() < 3 * h * w {
         return None;
     }
-    // 输入像素坐标以像素中心为整数点：先挪到格边界再取整即所在格
-    let cx = (u * w as f32 / input_w as f32 + 0.5).floor();
-    let cy = (v * h as f32 / input_h as f32 + 0.5).floor();
+    // 输入像素坐标以像素中心为整数点：先在输入尺度上 +0.5 移到像素边界，再按比例映射到输出格
+    let cx = ((u + 0.5) * w as f32 / input_w as f32).floor();
+    let cy = ((v + 0.5) * h as f32 / input_h as f32).floor();
     if cx < 0.0 || cy < 0.0 || cx >= w as f32 || cy >= h as f32 {
         return None;
     }
@@ -242,17 +247,24 @@ pub fn pointmap_sample(
 /// 采到的往往是背景的远处深度）沿相机射线挪到该人物可信点的深度中值处，画面位置不变。
 /// 一个可信点都没有时改用全部有效点的深度中值。
 pub fn settle_point_depths(points: &mut [(Keypoint2D, [f32; 3])], min_score: f32) {
-    let mut depths: Vec<f32> = points.iter().filter(|(k, _)| k.score >= min_score).map(|(_, p)| p[2]).collect();
+    let mut depths: Vec<f32> = points
+        .iter()
+        .filter(|(k, p)| k.score >= min_score && p[2].is_finite() && p[2] > 1e-4)
+        .map(|(_, p)| p[2])
+        .collect();
     if depths.is_empty() {
-        depths = points.iter().map(|(_, p)| p[2]).collect();
+        depths = points
+            .iter()
+            .filter(|(_, p)| p[2].is_finite() && p[2] > 1e-4)
+            .map(|(_, p)| p[2])
+            .collect();
     }
-    depths.retain(|z| z.is_finite() && *z > 1e-4);
     if depths.is_empty() {
         return;
     }
     depths.sort_by(f32::total_cmp);
     let depth = depths[depths.len() / 2];
-    for (_k, p) in points.iter_mut().filter(|(k, _)| k.score < min_score) {
+    for (_k, p) in points.iter_mut().filter(|(k, _)| !(k.score >= min_score)) {
         // 缩放相机空间向量，点仍落在同一条视线上
         if p[2].is_finite() && p[2] > 1e-4 {
             let ratio = depth / p[2];
@@ -324,13 +336,16 @@ mod tests {
             data[4 + i] = v;
         }
         let pts = decode_sapiens2_heatmaps(&shape, &data, 8, 4).unwrap();
-        assert_eq!(pts[0].x, 2.0); // 第 1 行第 0 列的格中心
-        assert_eq!(pts[0].y, 3.0);
+        // 像素中心坐标系：每格宽 4 高 2，第 1 行第 0 列中心在 (1.5, 2.5)，第 1 行第 1 列中心在 (5.5, 2.5)
+        assert_eq!(pts[0].x, 1.5);
+        assert_eq!(pts[0].y, 2.5);
         assert_eq!(pts[0].score, 1.0); // 峰值截到 0..1
-        assert_eq!(pts[1].x, 6.0); // 第 1 行第 1 列
-        assert_eq!(pts[1].y, 3.0);
+        assert_eq!(pts[1].x, 5.5);
+        assert_eq!(pts[1].y, 2.5);
         assert!((pts[1].score - 0.9).abs() < 1e-6); // NaN 不参与比较
         assert!(decode_sapiens2_heatmaps(&[1, 17, 2, 2], &data, 8, 4).is_err());
+        assert!(decode_sapiens2_heatmaps(&[1, SAPIENS2_KEYPOINT_COUNT, 0, 2], &data, 8, 4).is_err());
+        assert!(decode_sapiens2_heatmaps(&[1, SAPIENS2_KEYPOINT_COUNT, 2, 0], &data, 8, 4).is_err());
         assert!(decode_sapiens2_heatmaps(&shape, &data[..7], 8, 4).is_err());
     }
 
@@ -348,18 +363,30 @@ mod tests {
 
     #[test]
     fn canvas_rect_fits_inside_and_maps_back_to_source_center() {
+        // 横图 1000x500 放进 768x1024：原图宽度贴满输入宽，高度按 3:4 扩到 1333.33（上下补黑）
         let rect = sapiens2_canvas_rect(1000, 500, 768, 1024);
-        // 宽边贴满模型输入宽：1000 -> 768，高 500 -> 384，上下黑边由补零完成
-        assert!((rect[2] - 768.0).abs() < 1e-3 && (rect[3] - 384.0).abs() < 1e-3);
-        assert!((rect[0] - 116.0).abs() < 1e-3 && (rect[1] - 58.0).abs() < 1e-3);
-        assert!(rect[0] >= 0.0 && rect[1] >= 0.0 && rect[0] + rect[2] <= 1000.0 && rect[1] + rect[3] <= 500.0);
-        let input_center = Keypoint2D { x: 384.0, y: 512.0, score: 0.9 };
+        assert!((rect[2] - 1000.0).abs() < 1e-3);
+        assert!((rect[3] - 1000.0 / 0.75).abs() < 1e-3);
+        assert!((rect[0] - 0.0).abs() < 1e-3);
+        assert!((rect[1] - (500.0 - rect[3]) * 0.5).abs() < 1e-3);
+        // 纵横缩放比必须各向同性，且原图四角全部落在模型输入范围内
+        assert!((rect[2] / 768.0 - rect[3] / 1024.0).abs() < 1e-5);
+        for (x, y) in [(0.0, 0.0), (999.0, 0.0), (0.0, 499.0), (999.0, 499.0)] {
+            let (u, v) = source_to_sapiens2_input(&Keypoint2D { x, y, score: 1.0 }, rect, 768, 1024);
+            assert!(u >= -0.5 && u < 767.5 && v >= -0.5 && v < 1023.5, "corner ({x},{y}) -> ({u},{v})");
+        }
+        let input_center = Keypoint2D { x: 383.5, y: 511.5, score: 0.9 };
         let mapped = sapiens2_to_source(&input_center, rect, 768, 1024);
-        assert!((mapped.x - 500.0).abs() < 0.5 && (mapped.y - 250.0).abs() < 0.5);
+        assert!((mapped.x - 499.5).abs() < 1e-3 && (mapped.y - 249.5).abs() < 1e-3);
         assert_eq!(mapped.score, 0.9);
+        // 竖图 1080x1920 放进 768x1024：原图高度贴满输入高，左右按 3:4 扩到 1440（左右补黑）
+        let portrait = sapiens2_canvas_rect(1080, 1920, 768, 1024);
+        assert!((portrait[2] - 1440.0).abs() < 1e-3 && (portrait[3] - 1920.0).abs() < 1e-3);
+        assert!((portrait[0] - (-180.0)).abs() < 1e-3 && (portrait[1] - 0.0).abs() < 1e-3);
+        // 方图 800x800 放进 768x1024：宽 800，高 800 / 0.75
         let square = sapiens2_canvas_rect(800, 800, 768, 1024);
-        assert!((square[2] - 768.0).abs() < 1e-3 && (square[3] - 768.0).abs() < 1e-3);
-        assert!((square[0] - 16.0).abs() < 1e-3);
+        assert!((square[2] - 800.0).abs() < 1e-3 && (square[3] - 800.0 / 0.75).abs() < 1e-3);
+        assert!((square[0] - 0.0).abs() < 1e-3);
     }
 
     #[test]
@@ -424,12 +451,13 @@ mod tests {
         }
         // 右下角：邻域只剩 x、y 都不小于 1 的 3x3，中位是 34
         assert_eq!(pointmap_sample(&shape, &data, 0.0, 3.0, 3.0, 4, 4).unwrap(), [34.0, 134.0, 234.0]);
-        // 输入比输出图大时按比例换算格位：8x8 输入上的 (6, 6) 落在 4x4 图的 (3, 3)
+        // 输入比输出图大时按比例换算格位：8x8 输入上的 (6, 6) 与右下末像素 (7, 7) 都落在 4x4 图的 (3, 3)
         assert_eq!(pointmap_sample(&shape, &data, 1.0, 6.0, 6.0, 8, 8).unwrap(), [34.0, 134.0, 234.0]);
+        assert_eq!(pointmap_sample(&shape, &data, 1.0, 7.0, 7.0, 8, 8).unwrap(), [34.0, 134.0, 234.0]);
         // 图外、非有限坐标、尺寸不符都返回 None
         assert!(pointmap_sample(&shape, &data, 1.0, -0.6, 1.0, 4, 4).is_none());
         assert!(pointmap_sample(&shape, &data, 1.0, 3.5, 1.0, 4, 4).is_none());
-        assert!(pointmap_sample(&shape, &data, 1.0, 7.0, 7.0, 8, 8).is_none());
+        assert!(pointmap_sample(&shape, &data, 1.0, 7.5, 7.5, 8, 8).is_none());
         assert!(pointmap_sample(&shape, &data, 1.0, f32::NAN, 1.0, 4, 4).is_none());
         assert!(pointmap_sample(&[1, 3, 4], &data, 1.0, 1.0, 1.0, 4, 4).is_none());
         assert!(pointmap_sample(&shape, &data[..40], 1.0, 1.0, 1.0, 4, 4).is_none());
@@ -458,6 +486,16 @@ mod tests {
         let mut all_low = vec![point(0.0, 0.1, [0.0, 0.0, 2.0]), point(0.0, 0.1, [0.0, 0.0, 8.0]), point(0.0, 0.1, [0.0, 0.0, 4.0])];
         settle_point_depths(&mut all_low, 0.3);
         assert!(all_low.iter().all(|(_, p)| p[2] == 4.0));
+        // 高置信度点深度全部无效时仍应回退到其余有效点，且 NaN 置信度点也会被压平
+        let mut invalid_high = vec![
+            point(0.0, 0.9, [0.0, 0.0, f32::NAN]),
+            point(0.0, 0.2, [0.0, 0.0, 2.0]),
+            point(0.0, 0.1, [0.0, 0.0, 3.5]),
+            point(0.0, f32::NAN, [1.0, 2.0, 10.0]),
+        ];
+        settle_point_depths(&mut invalid_high, 0.3);
+        assert_eq!(invalid_high[3].1[2], 3.5);
+        assert!((invalid_high[3].1[0] - 0.35).abs() < 1e-5);
     }
 
     #[test]

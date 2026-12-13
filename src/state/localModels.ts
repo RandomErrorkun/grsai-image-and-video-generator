@@ -39,6 +39,9 @@ export interface LocalModelEntryState {
   downloaded: number;
   total: number | null;
   error: string | null;
+  /** 多文件模型当前下载到的分片序号（0 起）与总文件数。 */
+  fileIndex?: number;
+  fileCount?: number;
 }
 
 export interface LocalModelsSnapshot {
@@ -66,6 +69,15 @@ let entries: Record<string, LocalModelEntryState> = Object.fromEntries(
 let refreshing = false;
 let snapshot: LocalModelsSnapshot = { entries, refreshing };
 let progressBound = false;
+/** 记录前端主动点击取消的模型 ID，防止多文件下载在分片切换空窗期继续发起下一片。 */
+const cancelledModels = new Set<string>();
+
+function fileIndexOf(progressId: string): number {
+  const hash = progressId.indexOf("#");
+  if (hash < 0) return 0;
+  const parsed = Number.parseInt(progressId.slice(hash + 1), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
 
 function notify(): void {
   snapshot = { entries: { ...entries }, refreshing };
@@ -78,10 +90,17 @@ function bindProgress(): void {
   platform.localModels.onProgress((progress) => {
     // 多文件模型的进度事件带 `模型ID#序号`，这里统一归并到模型本身
     const modelId = modelIdOf(progress.id);
+    const spec = localModelSpec(modelId);
+    const fileCount = spec ? localModelFiles(spec).length : 1;
+    const fileIndex = fileIndexOf(progress.id);
     const prev = entries[modelId] ?? { ...DEFAULT_ENTRY };
-    const isActive = progress.stage === "downloading" || progress.stage === "extracting";
-    // 下载阶段刚结束时立刻切入 verifying 态，避免大文件算 SHA-256 期间短暂回落成可点击的「下载」按钮
-    const nextVerifying = progress.stage === "done" ? true : isActive ? false : false;
+    const isFinalFile = fileIndex >= fileCount - 1;
+    const isActive =
+      progress.stage === "downloading" ||
+      progress.stage === "extracting" ||
+      (progress.stage === "done" && !isFinalFile);
+    // 只有最后一个文件下载结束时才切入 verifying 态，避免多文件模型在首片完成后提前闪烁为「正在验证」且隐藏取消按钮
+    const nextVerifying = progress.stage === "done" && isFinalFile;
     entries = {
       ...entries,
       [modelId]: {
@@ -92,6 +111,8 @@ function bindProgress(): void {
         downloaded: progress.downloaded,
         total: progress.total,
         error: progress.error,
+        fileIndex,
+        fileCount,
       },
     };
     notify();
@@ -231,12 +252,17 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
   bindProgress();
   const spec = localModelSpec(id);
   if (!spec) throw new Error(`Unknown model: ${id}`);
+  if (spec.manualDownload) {
+    throw new Error(`${spec.name} requires manual download`);
+  }
   const current = entries[id];
   if (current?.downloading || current?.verifying) return;
+  cancelledModels.delete(id);
   const mirror =
     mirrorOverride !== undefined
       ? mirrorOverride
       : String(cfg.get("hf_mirror_url", DEFAULT_CONFIG.hf_mirror_url) ?? "");
+  const files = localModelFiles(spec);
 
   entries = {
     ...entries,
@@ -248,6 +274,8 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
       downloaded: 0,
       total: null,
       error: null,
+      fileIndex: 0,
+      fileCount: files.length,
     },
   };
   notify();
@@ -255,7 +283,10 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
   let succeeded = false;
   try {
     // 多文件模型按顺序逐个下载（图在前、外部权重在后）
-    for (const [index, file] of localModelFiles(spec).entries()) {
+    for (const [index, file] of files.entries()) {
+      if (cancelledModels.has(id)) {
+        throw new Error("Download cancelled");
+      }
       await platform.localModels.downloadFile({
         id: modelFileId(id, index),
         url: resolveModelDownloadUrl(spec, mirror, file.hfPath),
@@ -265,6 +296,7 @@ export async function downloadSingleModel(id: string, mirrorOverride?: string): 
     }
     succeeded = true;
   } finally {
+    cancelledModels.delete(id);
     if (succeeded) {
       await refreshSingleModel(id, { verifyOnline: true, mirrorOverride: mirror }).catch(() => {});
     } else {
@@ -283,13 +315,15 @@ export async function downloadModelWithDeps(
   await refreshLocalModels({ verifyOnline: false, mirrorOverride });
   const required = requiredAssetIds(modelId, activeDetectorId, activePose2dId);
   for (const id of required) {
-    // 若用户点击的就是该模型本身（例如重新下载校验不匹配的文件），即使已存在也强制重下
-    if (id !== modelId && isModelReady(id)) continue;
+    // 若用户点击的就是该模型本身（例如重新下载校验不匹配的文件），即使已存在也强制重下；
+    // 依赖项若属于仅允许手动下载的许可受限型号（如 RF-DETR X-Large / XX-Large），跳过应用内自动下载
+    if (id !== modelId && (isModelReady(id) || localModelSpec(id)?.manualDownload)) continue;
     await downloadSingleModel(id, mirrorOverride);
   }
 }
 
 export async function cancelModelDownload(id: string): Promise<void> {
+  cancelledModels.add(id);
   const spec = localModelSpec(id);
   const fileCount = spec ? localModelFiles(spec).length : 1;
   for (let index = 0; index < fileCount; index += 1) {

@@ -17,7 +17,12 @@ import {
 } from "@fluentui/react-components";
 import type { DetectedPerson2D } from "../core/extractTypes";
 import { DEFAULT_OPENPOSE_RENDER_OPTIONS } from "../core/extractTypes";
-import { MAX_POSE_CHARACTERS } from "../core/posePalettes";
+import {
+  MAX_POSE_CHARACTERS,
+  autoAssignCharacterColor,
+  defaultCharacterLabel,
+  nextAvailableCharacterLabel,
+} from "../core/posePalettes";
 import {
   applyAssignPreset,
   buildAssignPlan,
@@ -83,16 +88,49 @@ export function PoseAssignDialog({ payload, characters, onConfirm, onClose }: Po
   }, [payload]);
 
   const canAddCharacter = characters.length < MAX_POSE_CHARACTERS;
+  // 为超出当前人偶数量的索引（以及重建模式下的全新 A/B/C… 序列）补齐展示项，避免下拉框回落成裸数字
+  const slotCharacters = useMemo(() => {
+    const maxNumericTarget = targets.reduce<number>(
+      (max, target) => (typeof target === "number" && target >= 0 ? Math.max(max, Math.trunc(target)) : max),
+      -1,
+    );
+    const neededCount = Math.min(
+      MAX_POSE_CHARACTERS,
+      resetAll ? Math.max(1, maxNumericTarget + 1) : Math.max(characters.length, maxNumericTarget + 1),
+    );
+    if (resetAll) {
+      const fresh: Array<{ label: string; colorHex: string }> = [];
+      const usedHexes: string[] = [];
+      for (let i = 0; i < neededCount; i += 1) {
+        const color = autoAssignCharacterColor(usedHexes, i);
+        usedHexes.push(color.hex);
+        fresh.push({ label: defaultCharacterLabel(i), colorHex: color.hex });
+      }
+      return fresh;
+    }
+    const extended = characters.map((char) => ({ label: char.label, colorHex: char.colorHex }));
+    const usedLabels = extended.map((char) => char.label);
+    const usedHexes = extended.map((char) => char.colorHex);
+    while (extended.length < neededCount) {
+      const label = nextAvailableCharacterLabel(usedLabels);
+      const color = autoAssignCharacterColor(usedHexes, extended.length);
+      usedLabels.push(label);
+      usedHexes.push(color.hex);
+      extended.push({ label, colorHex: color.hex });
+    }
+    return extended;
+  }, [characters, resetAll, targets]);
+
   const targetOptions = useMemo(
     () => [
-      ...characters.map((char, idx) => ({
+      ...slotCharacters.map((char, idx) => ({
         value: String(idx),
         label: t("pose.assign.target_char", { name: char.label }),
       })),
       ...(canAddCharacter ? [{ value: "new", label: t("pose.assign.target_new") }] : []),
       { value: "skip", label: t("pose.assign.target_skip") },
     ],
-    [canAddCharacter, characters, t],
+    [canAddCharacter, slotCharacters, t],
   );
 
   const updateTarget = (index: number, value: string) => {
@@ -110,13 +148,13 @@ export function PoseAssignDialog({ payload, characters, onConfirm, onClose }: Po
   };
 
   const submit = () => {
-    if (resetAll && !armed) {
-      setArmed(true);
+    const plan = buildAssignPlan(targets, resetAll, layout && canLayout);
+    if (!plan.targets.some((target) => target !== "skip")) {
+      setEmptyHint(true);
       return;
     }
-    const plan = buildAssignPlan(targets, resetAll, layout && canLayout);
-    if (plan.targets.length === 0) {
-      setEmptyHint(true);
+    if (resetAll && !armed) {
+      setArmed(true);
       return;
     }
     onConfirm(plan);
@@ -143,7 +181,7 @@ export function PoseAssignDialog({ payload, characters, onConfirm, onClose }: Po
             <div className="pose-assign__rows">
               {people.map((person, idx) => {
                 const target = targets[idx];
-                const pickedHex = typeof target === "number" ? characters[target]?.colorHex : undefined;
+                const pickedHex = typeof target === "number" ? slotCharacters[target]?.colorHex : undefined;
                 return (
                   <div key={idx} className="pose-assign__row">
                     <span className="pose-assign__badge">{`#${idx + 1}`}</span>

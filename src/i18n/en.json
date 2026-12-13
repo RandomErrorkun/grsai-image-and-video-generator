@@ -799,5 +799,8 @@
   "settings.image_resize.save_to_input.title": "Save Resized Images to input/",
   "settings.image_resize.save_to_input.content": "Off by default (resized copies stay in memory and are discarded after use). Turn on to archive resized images under input/YYYY-MM-DD/",
   "settings.models.save_to_input.title": "Auto-Save Extractions to input/",
-  "settings.models.save_to_input.content": "Off by default (kept in memory for preview/copy, saved to input/ only when sent to a reference box). Turn on to archive every extraction under input/YYYY-MM-DD/"
+  "settings.models.save_to_input.content": "Off by default (kept in memory for preview/copy, saved to input/ only when sent to a reference box). Turn on to archive every extraction under input/YYYY-MM-DD/",
+  "generator.hint_nano_banana_3": "Note: nano-banana-3 supports 1K/2K/4K (no 8K) plus layer separation and transparent PNG background via prompt. Split layers return multiple images charged as a single call.",
+  "video.aspect.adaptive": "Adaptive",
+  "video.hint_happywan": "Note: happywan supports 480p/720p/1080p and 2-45s videos; up to 50 reference images, 10 reference videos (45s total, billed per input second at output resolution rate), and 10 reference audios (45s total). First/last frame mode is mutually exclusive with images/audios/videos."
 }

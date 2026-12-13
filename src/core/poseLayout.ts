@@ -110,10 +110,12 @@ export function planPoseLayout(
     const centerX = mean(entries.map((entry) => entry.x));
     const centerZ = mean(entries.map((entry) => entry.z));
     // 离镜头最近的人到众人中点的纵深；超过 NEAREST_LIMIT 才需要整组等比缩小
+    // 显式判断是否大于 NEAREST_LIMIT，避免全员同深度时浮点误差令 centerZ - nearest 为极小负数而误夹到 SCALE_MIN
     const nearest = Math.min(...entries.map((entry) => entry.z));
-    const scale = clamp(NEAREST_LIMIT / (centerZ - nearest), SCALE_MIN, 1);
+    const forward = centerZ - nearest;
+    const scale = forward > NEAREST_LIMIT ? clamp(NEAREST_LIMIT / forward, SCALE_MIN, 1) : 1;
     const torsos = entries.map((entry) => entry.torso);
-    const meanTorso = torsos.every((torso) => torso > 0) ? mean(torsos) : 0;
+    const meanTorso = torsos.every((torso) => Number.isFinite(torso) && torso > 0) ? mean(torsos) : 0;
     return entries.map((entry) => ({
       x: toUnits((entry.x - centerX) * scale, X_LIMIT),
       y: 0,
@@ -141,11 +143,14 @@ export function planPoseLayout(
     // 人人等高、画面里越大越近：最大的人站在取景目标平面上（z 0），其余按高度比退到后排
     const ratio = clamp(heights[index] / tallest, ZOOM_MIN, 1);
     const depth = Math.min(CAPTURE_DISTANCE * (1 / ratio - 1), Z_LIMIT);
-    // 后退距离封顶时差的那一截用身体缩放与横向偏移补回来，镜头里的大小与位置仍和照片一致；
-    // 没封顶时 `scale` 与 `zoom` 都是 1，人偶一律等高，大小差别全由远近产生
+    // 后退距离封顶时差的那一截用身体缩放补回来；横向位置按相机视线公式换算，
+    // 未封顶时与 `(axisX - w/2) / height * MANNEQUIN_HEIGHT` 完全等价，封顶时也不因 ratio 下限把横向距离放大
     const scale = ((CAPTURE_DISTANCE + depth) * ratio) / CAPTURE_DISTANCE;
     return {
-      x: toUnits(((entry.axisX - size.width / 2) / heights[index]) * MANNEQUIN_HEIGHT * scale, X_LIMIT),
+      x: toUnits(
+        ((entry.axisX - size.width / 2) / tallest) * ((CAPTURE_DISTANCE + depth) / CAPTURE_DISTANCE) * MANNEQUIN_HEIGHT,
+        X_LIMIT,
+      ),
       y: 0,
       z: toUnits(-depth, Z_LIMIT),
       zoom: scale,

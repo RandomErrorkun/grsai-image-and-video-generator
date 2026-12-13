@@ -357,9 +357,10 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
         setActiveSub(section);
         if (section === "local_models") {
           runAsync(refreshLocalModels({ verifyOnline: true, mirrorOverride: draftRef.current.hf_mirror_url }));
+          runAsync(refreshGpuAdapters());
         }
       }),
-    [],
+    [refreshGpuAdapters],
   );
 
   useEffect(() => {
@@ -439,9 +440,10 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
   const confirmSubSection = () => {
     if (!activeSub) return;
     const keys = SUB_SECTION_KEYS[activeSub];
-    // 显卡列表去重后旧配置里的序号可能已失效：列表已加载却不存在的序号按「自动」写回，省得它一直躺在配置里
+    // 仅在退出「提取相关」子页时校验显卡序号，避免在其他子页误改 extract_gpu_device_id 或误触发未保存提醒
     const normalizedGpuId = effectiveGpuDeviceId(subDraft.extract_gpu_device_id, gpuAdapters);
-    const gpuIdChanged = normalizedGpuId !== subDraft.extract_gpu_device_id;
+    const gpuIdChanged =
+      activeSub === "local_models" && normalizedGpuId !== subDraft.extract_gpu_device_id;
     setDraft((current) => {
       const next: SettingsDraft = { ...current };
       for (const key of keys) {
@@ -1236,9 +1238,13 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                       ? Math.min(1, entry.downloaded / entry.total)
                       : undefined;
                   const sizeLabel =
-                    entry && entry.sizeBytes > 0
+                    status !== "missing" && entry && entry.sizeBytes > 0
                       ? `${(entry.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
                       : `~${spec.approxSizeMB} MB`;
+                  const partPrefix =
+                    entry && (entry.fileCount ?? 1) > 1
+                      ? `(${Math.min((entry.fileIndex ?? 0) + 1, entry.fileCount ?? 1)}/${entry.fileCount}) `
+                      : "";
                   const statusKey =
                     downloading
                       ? entry?.stage === "extracting"
@@ -1299,8 +1305,8 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                                 : entry?.stage === "extracting"
                                   ? t("settings.models.status.extracting")
                                   : entry?.total
-                                    ? `${(entry.downloaded / (1024 * 1024)).toFixed(1)} / ${(entry.total / (1024 * 1024)).toFixed(1)} MB`
-                                    : `${((entry?.downloaded ?? 0) / (1024 * 1024)).toFixed(1)} MB`}
+                                    ? `${partPrefix}${(entry.downloaded / (1024 * 1024)).toFixed(1)} / ${(entry.total / (1024 * 1024)).toFixed(1)} MB`
+                                    : `${partPrefix}${((entry?.downloaded ?? 0) / (1024 * 1024)).toFixed(1)} MB`}
                             </span>
                           </div>
                         ) : null}

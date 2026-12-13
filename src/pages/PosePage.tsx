@@ -645,7 +645,11 @@ export default function PosePage({ active }: PosePageProps) {
           saveResizedToInput,
         });
         if (res.people.length === 0) {
-          notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          if (res.detectorDegenerate || res.detectorFallback) {
+            noticeDetectorIssue(res, t);
+          } else {
+            notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          }
           return;
         }
         noticeDetectorIssue(res, t);
@@ -676,11 +680,15 @@ export default function PosePage({ active }: PosePageProps) {
           gpuDeviceId,
           saveResizedToInput,
         });
-        noticeDetectorIssue(res, t);
         if (res.people.length === 0) {
-          notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          if (res.detectorDegenerate || res.detectorFallback) {
+            noticeDetectorIssue(res, t);
+          } else {
+            notice("warning", t("common.warning"), t("pose.extract_no_person"));
+          }
           return;
         }
+        noticeDetectorIssue(res, t);
         if (res.people.length > 1) {
           // 多人时不擅自只套第 1 人：交给指派对话框决定每个姿势落到哪个人偶
           openAssignDialog({

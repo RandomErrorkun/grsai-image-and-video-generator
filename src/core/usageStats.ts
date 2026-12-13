@@ -26,7 +26,7 @@ const MODERATION_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 内置默认模型积分表（2026-11-26 核自 https://grsai.ai/zh/models）。
+ * 内置默认模型积分表（2026-12-13 核自 https://grsai.ai/zh/models）。
  * 离线或尚未点击同步时可直接用于统计；同步官网后会被最新在线定价覆盖。
  */
 export const DEFAULT_MODEL_PRICING: Readonly<Record<string, ModelPricingInfo>> = {
@@ -35,6 +35,13 @@ export const DEFAULT_MODEL_PRICING: Readonly<Record<string, ModelPricingInfo>> =
     type: "video",
     cost: 0,
     videoPerSecond: { "480p": 2700, "720p": 5400, "1080p": 10800 },
+    errorReturn: true,
+    violationReturn: true,
+  },
+  "happywan": {
+    type: "video",
+    cost: 0,
+    videoPerSecond: { "480p": 5100, "720p": 10200, "1080p": 20400 },
     errorReturn: true,
     violationReturn: true,
   },
@@ -75,6 +82,7 @@ export const DEFAULT_MODEL_PRICING: Readonly<Record<string, ModelPricingInfo>> =
   "nano-banana-pro-cl": { type: "image", cost: 10000, errorReturn: true, violationReturn: false },
   "nano-banana-pro-vip": { type: "image", cost: 10000, errorReturn: true, violationReturn: false },
   "nano-banana-pro-4k-vip": { type: "image", cost: 18000, errorReturn: true, violationReturn: false },
+  "nano-banana-3": { type: "image", cost: 1400, errorReturn: true, violationReturn: true },
 };
 
 /** 合并内置默认定价与从官网同步到的最新定价（官网定价优先）。 */

@@ -2,6 +2,26 @@
 
 All notable changes to **Grsai Image and Video Generator** are documented in this file.
 
+## [0.3.4] - 2026-12-13
+
+### Added
+- **`nano-banana-3` image model**: supports 1K / 2K / 4K (no 8K), extended aspect ratios (`1:4`, `4:1`, `1:8`, `8:1`), prompt-driven layer separation and transparent PNG output (multi-image results are downloaded automatically and billed once at 1,400 credits), with an inline capability hint on the Image page and fallback pricing in Usage Stats.
+- **`happywan` video model**: shares the `wan-3.0` `/v1/api/generate` interface with `adaptive` / `16:9` / `9:16` / `21:9` / `4:3` / `1:1` / `3:4` aspect ratios, `480p` / `720p` / `1080p` resolutions, 2–45s duration, up to 50 reference images, 10 reference videos (45s total), 10 reference audios (45s total), first/last frame mode (mutually exclusive with images/audios/videos), automatic JSON parameter persistence, and fallback pricing (5,100 / 10,200 / 20,400 credits/s). Also added the `adaptive` aspect ratio option to `wan-3.0` per the updated API spec.
+
+### Fixed
+- **Sapiens2 pointmap & whole-image letterbox geometry (`pose_formats.rs`)**: fixed `sapiens2_canvas_rect` mixing source-pixel and input-pixel dimensions (which previously cropped ~60% of non-768×1024 photos, stretched the center crop vertically, and caused off-center people to lose pointmap coordinates); aligned `pointmap_sample` cell scaling (`+0.5` before scaling), `decode_sapiens2_heatmaps` half-pixel center alignment and zero-dimension guard, `settle_point_depths` invalid-depth fallback and `NaN` score handling, and pointmap output shape validation.
+- **ONNX DirectML in-memory patcher (`onnx_patch.rs`, `inference.rs`)**: added overflow-checked protobuf length parsing, single-pass patching covering `Constant` external tensor attributes, sparse initializers, and nested subgraphs, relative parent-directory resolution, outer half-pixel rim preservation in `resample_rect_tensor`, and consistent `"CPU (GPU run failed)"` reporting across multi-person loops.
+- **Pose Studio assignment & multi-puppet undo/redo (`PoseAssignDialog.tsx`, `poseEngine.ts`, `poseLayout.ts`, `ExtractPage.tsx`, `PosePage.tsx`)**:
+  - Fixed dead "all skipped" guard in `PoseAssignDialog` (preventing 0-pose rebuilds from wiping mannequins) and synthesized dropdown labels/color dots for newly created target indices and rebuild mode instead of showing raw numbers.
+  - Fixed multi-character `undo()` / `redo()` switching to the top history entry's owner *before* invoking `viewer.undo()` / `redo()` so `Ctrl+Y` preserves each puppet's pose cleanly, and cleared stale history on `resetCharacters()` / `loadProject()`.
+  - Fixed IEEE-754 floating-point precision causing same-depth pointmap groups (3+ people) to shrink to `0.5×`, fixed clamped 2D `ratio` exaggerating horizontal `x` for distant people, and excluded `"skip"` rows from `planPoseLayout` (plus `continue` instead of `break` on `"new"` cap overflow).
+  - Fixed Extract page "Apply to 3D Pose" marking everyone `"skip"` when triggered from the Source/Depth preview tab, eliminated stale `img.onload` closure races, added double-click reset on the confidence slider, and unified Pose Studio quick-extract detector issue toasts.
+- **Local model manager & Settings (`src/state/localModels.ts`, `SettingsPage.tsx`)**: prevented `downloadModelWithDeps` from auto-downloading `manualDownload` (Roboflow-licensed) detectors, fixed multi-file download cancel races and premature `Verifying...` flicker between parts, added `(1/2)` part progress & `~approxSizeMB` display for partial/missing multi-file models, scoped stale GPU ID normalization strictly to the Extraction sub-view, and synced GPU adapter refresh when jumping from Extract → Manage Models.
+- **Video frame/video mutual exclusion (`api.ts`)**: `buildGeneratePayload` now strips `videos` alongside `images` and `audios` whenever first/last frame mode is active.
+
+### Changed
+- **Inference performance (`inference.rs`)**: eliminated the unconditional ~9 MB `Array4<f32>` clone on every GPU inference call in `run_with_cpu_fallback`, short-circuited `run_pointmap_pipeline` before loading multi-GB pointmap weights when whole-image fallback 2D poses are unconfident, skipped redundant `is_file()` checks on session cache hits, and vectorized `resample_rect_tensor` plane writes and padding row fills.
+
 ## [0.3.3] - 2026-12-12
 
 ### Added

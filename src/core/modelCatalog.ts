@@ -79,6 +79,8 @@ export interface BananaModelSpec {
   readonly ratios: readonly string[];
   /** 因违规失败时默认不自动重试。 */
   readonly vipModeration?: boolean;
+  /** 界面上那段模型说明的文案键；不给就不显示。 */
+  readonly hintKey?: string;
 }
 
 /** 表里的顺序就是生成页下拉框的顺序。 */
@@ -96,6 +98,8 @@ export const BANANA_MODELS: readonly BananaModelSpec[] = [
   { id: "nano-banana-pro-cl", sizes: ["1K", "2K", "4K"], ratios: NANO_BASE_RATIOS, vipModeration: true },
   { id: "nano-banana-pro-vip", sizes: ["1K", "2K"], ratios: NANO_BASE_RATIOS, vipModeration: true },
   { id: "nano-banana-pro-4k-vip", sizes: ["4K"], ratios: NANO_BASE_RATIOS, vipModeration: true },
+  // 按 2026-12-10 公告与接口文档 452392911e0：支持 1K/2K/4K（不支持 8K）、扩展比例，支持通过提示词拆分图层与透明 PNG 背景
+  { id: "nano-banana-3", sizes: ["1K", "2K", "4K"], ratios: NANO_EXTENDED_RATIOS, hintKey: "generator.hint_nano_banana_3" },
 ];
 
 // ---- GPT Image 系列 ----
@@ -353,9 +357,9 @@ export const VIDEO_MODELS: readonly VideoModelSpec[] = [
     hintKey: "video.hint_agnes",
   },
   {
-    // 参考音频每段最长 15 秒，由服务端校验
+    // 参考音频每段最长 15 秒，由服务端校验；按 2026-12-10 接口文档 531060669e0 同步支持 adaptive 比例
     id: "wan-3.0",
-    aspects: ["16:9", "9:16", "21:9", "4:3", "1:1", "3:4"],
+    aspects: ["adaptive", "16:9", "9:16", "21:9", "4:3", "1:1", "3:4"],
     resolutions: ["480p", "720p", "1080p"],
     maxImages: 10,
     maxAudios: 5,
@@ -369,6 +373,23 @@ export const VIDEO_MODELS: readonly VideoModelSpec[] = [
     maxVideoSeconds: 15,
     configKeys: { aspect: "wan_video_aspect_ratio", resolution: "wan_video_resolution", duration: "wan_video_duration" },
     hintKey: "video.hint_wan",
+  },
+  {
+    // 按 2026-12-10 公告与接口文档 531060669e0：与 wan-3.0 同接口，2~45 秒，最多 50 图 / 10 视频（总 ≤45s）/ 10 音频（总 ≤45s）
+    // 新模型不设专用 configKeys，参数自动以 JSON 持久化在 video_model_params_happywan
+    id: "happywan",
+    aspects: ["adaptive", "16:9", "9:16", "21:9", "4:3", "1:1", "3:4"],
+    resolutions: ["480p", "720p", "1080p"],
+    maxImages: 50,
+    maxAudios: 10,
+    minDuration: 2,
+    maxDuration: 45,
+    defaultAspect: "16:9",
+    defaultResolution: "720p",
+    supportsFrames: true,
+    maxVideos: 10,
+    maxVideoSeconds: 45,
+    hintKey: "video.hint_happywan",
   },
 ];
 

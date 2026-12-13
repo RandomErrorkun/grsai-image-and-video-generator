@@ -50,10 +50,11 @@ describe("pose layout", () => {
   it("keeps a smaller person's screen position and size when they move back", () => {
     const [front, back] = planPoseLayout([{ bbox: [0, 100, 500, 800] }, { bbox: [600, 300, 800, 600] }], size);
     expect(front!.x).toBeCloseTo(-6.07, 1);
-    // 后排的人不到前排一半高：缩放与纵深都到下限，退到 z = -40，身体略缩来补封顶差的那一截
+    // 后排的人不到前排一半高：缩放与纵深都到下限，退到 z = -40，身体略缩来补封顶差的那一截；
+    // 横向仍严格落在照片 x=700 的相机射线上，不再因 ratio 下限被外推
     expect(back!.z).toBeCloseTo(-40);
     expect(apparentZoom(back!)).toBeCloseTo(0.5);
-    expect(back!.x).toBeCloseTo(10.7, 1);
+    expect(back!.x).toBeCloseTo(((700 - 500) / 700) * (8.5 / 4.5) * 17, 1);
   });
 
   it("takes the body axis from shoulders and hips when the box is cut off by an arm on a neighbour", () => {
@@ -147,8 +148,25 @@ describe("pose layout", () => {
       height: 1000,
     });
     expect(front!.x).toBe(0);
-    expect(edge!.x).toBeCloseTo(-50);
+    expect(edge!.x).toBeCloseTo(((20 - 500) / 800) * (8.5 / 4.5) * 17, 1);
     expect(edge!.z).toBeCloseTo(-40);
+  });
+
+  it("keeps scale at 1 when three or more pointmap anchors share an identical depth", () => {
+    // 浮点累加 (0.7 + 0.7 + 0.7) / 3 = 0.6999999999999998 < 0.7，曾导致 scale 误落到 0.5
+    const group = planPoseLayout(
+      [
+        { bbox: [0, 0, 1, 1], anchor: { position: [-1, 1, 0.7], torsoLength: 0.5 } },
+        { bbox: [0, 0, 1, 1], anchor: { position: [0, 1, 0.7], torsoLength: 0.5 } },
+        { bbox: [0, 0, 1, 1], anchor: { position: [1, 1, 0.7], torsoLength: 0.5 } },
+      ],
+      size,
+    );
+    expect(group[0]!.zoom).toBe(1);
+    expect(group[1]!.zoom).toBe(1);
+    expect(group[2]!.zoom).toBe(1);
+    expect(group[0]!.x).toBeCloseTo(-10);
+    expect(group[2]!.x).toBeCloseTo(10);
   });
 
   it("uses real camera coordinates when every person has a pointmap anchor", () => {

@@ -212,17 +212,18 @@ export function buildGeneratePayload(params: GenerateParams): Record<string, unk
       resolution,
       duration,
     };
-    // 首尾帧与参考图、参考音频互斥：只要给了一帧就不再带 images 和 audios；
+    // 首尾帧与参考图、参考音频、参考视频互斥：只要给了一帧就不再带 images、audios 和 videos；
     // 仅对接口提供该参数的模型生效
-    if ((params.firstFrame || params.lastFrame) && videoSupportsFrames(model)) {
+    const usingFrames = Boolean((params.firstFrame || params.lastFrame) && videoSupportsFrames(model));
+    if (usingFrames) {
       delete payload.images;
       delete payload.audios;
       if (params.firstFrame) payload.firstFrame = params.firstFrame;
       if (params.lastFrame) payload.lastFrame = params.lastFrame;
     }
     // 参考视频：每个视频是一个对象，url 必带；agnes-video-2.5 另带起始秒数和是否必须有音轨，
-    // wan-3.0 只有 url。两项接口文档（2026-11-25）都是这么写的，源项目预留的是字符串数组。
-    const refVideos = orEmpty(params.refVideos);
+    // wan-3.0 / happywan 只有 url。接口文档都是这么写的，源项目预留的是字符串数组。
+    const refVideos = usingFrames ? [] : orEmpty(params.refVideos);
     if (refVideos.length > 0) {
       const fields = videoModelSpec(model).videoFields ?? [];
       payload.videos = refVideos.map((url, index) => {

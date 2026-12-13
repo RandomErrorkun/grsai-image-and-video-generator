@@ -58,10 +58,78 @@ describe("reference videos in the request body", () => {
   it("match the limits written in the catalog", () => {
     expect(videoMaxVideos("minimax-h3")).toBe(0);
     expect(videoMaxVideos("wan-3.0")).toBe(5);
+    expect(videoMaxVideos("happywan")).toBe(10);
     expect(videoMaxVideos("agnes-video-2.5")).toBe(5);
     expect(videoModelSpec("wan-3.0").maxVideoSeconds).toBe(15);
+    expect(videoModelSpec("happywan").maxVideoSeconds).toBe(45);
     expect(videoModelSpec("wan-3.0").videoFields).toBeUndefined();
+    expect(videoModelSpec("happywan").videoFields).toBeUndefined();
     expect(videoModelSpec("agnes-video-2.5").videoFields).toEqual(["startSeconds", "requireAudio"]);
+  });
+
+  it("builds nano-banana-3 and happywan payloads with extended limits and frame/video mutual exclusion", () => {
+    const banana3 = buildGeneratePayload({
+      prompt: "split animal layers with transparent background",
+      model: "nano-banana-3",
+      aspectRatio: "1:8",
+      imageSize: "4K",
+      refImageUrls: ["https://ex/a.png"],
+    });
+    expect(banana3).toEqual({
+      model: "nano-banana-3",
+      prompt: "split animal layers with transparent background",
+      aspectRatio: "1:8",
+      imageSize: "4K",
+      images: ["https://ex/a.png"],
+    });
+    // nano-banana-3 不支持 8K，非法尺寸自动回退到 1K
+    expect(
+      buildGeneratePayload({ prompt: "test", model: "nano-banana-3", aspectRatio: "1:1", imageSize: "8K" })?.imageSize,
+    ).toBe("1K");
+
+    const happy = buildGeneratePayload({
+      prompt: "cinema shot",
+      model: "happywan",
+      aspectRatio: "adaptive",
+      imageSize: "1080p",
+      duration: 45,
+      seed: 42,
+      refVideos: ["https://ex/v.mp4"],
+    });
+    expect(happy).toEqual({
+      model: "happywan",
+      prompt: "cinema shot",
+      aspectRatio: "adaptive",
+      images: [],
+      audios: [],
+      videos: [{ url: "https://ex/v.mp4" }],
+      seed: 42,
+      resolution: "1080p",
+      duration: 45,
+    });
+
+    // 首尾帧模式下，images、audios、videos 必须全部互斥剔除
+    const framesOnly = buildGeneratePayload({
+      prompt: "transition",
+      model: "happywan",
+      aspectRatio: "16:9",
+      imageSize: "720p",
+      duration: 10,
+      seed: 7,
+      firstFrame: "https://ex/first.png",
+      refImageUrls: ["https://ex/ref.png"],
+      refAudios: ["https://ex/a.mp3"],
+      refVideos: ["https://ex/v.mp4"],
+    });
+    expect(framesOnly).toEqual({
+      model: "happywan",
+      prompt: "transition",
+      aspectRatio: "16:9",
+      firstFrame: "https://ex/first.png",
+      seed: 7,
+      resolution: "720p",
+      duration: 10,
+    });
   });
 });
 

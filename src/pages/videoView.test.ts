@@ -204,15 +204,19 @@ describe("videoView", () => {
     expect(effectiveDurationBounds("minimax-h3", "1080p")).toEqual([1, 10]);
     expect(effectiveDurationBounds("agnes-video-2.5", "720p")).toEqual([4, 12]);
     expect(effectiveDurationBounds("wan-3.0", "1080p")).toEqual([2, 30]);
+    expect(effectiveDurationBounds("happywan", "1080p")).toEqual([2, 45]);
 
     expect(validateDurationInput("10", "minimax-h3", "1080p")).toEqual({ ok: true, value: 10 });
     expect(validateDurationInput("11", "minimax-h3", "1080p")).toEqual({ ok: false, min: 1, max: 10 });
     expect(validateDurationInput("3", "agnes-video-2.5", "720p")).toEqual({ ok: false, min: 4, max: 12 });
     expect(validateDurationInput("1", "wan-3.0", "720p")).toEqual({ ok: false, min: 2, max: 30 });
     expect(validateDurationInput("5.5", "wan-3.0", "720p")).toEqual({ ok: false, min: 2, max: 30 });
+    expect(validateDurationInput("45", "happywan", "1080p")).toEqual({ ok: true, value: 45 });
+    expect(validateDurationInput("46", "happywan", "1080p")).toEqual({ ok: false, min: 2, max: 45 });
   });
 
   it("labels only the named aspects and reads old audio records", () => {
+    expect(aspectLabelKey("adaptive")).toBe("video.aspect.adaptive");
     expect(aspectLabelKey("portrait")).toBe("video.aspect.portrait");
     expect(aspectLabelKey("landscape")).toBe("video.aspect.landscape");
     expect(aspectLabelKey("square")).toBe("video.aspect.square");

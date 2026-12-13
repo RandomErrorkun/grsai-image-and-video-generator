@@ -49,6 +49,7 @@ export const PARALLEL_MAX = 10;
 const DEFAULT_DURATION = 5;
 
 const ASPECT_LABEL_KEYS: Readonly<Record<string, string>> = {
+  adaptive: "video.aspect.adaptive",
   portrait: "video.aspect.portrait",
   landscape: "video.aspect.landscape",
   square: "video.aspect.square",

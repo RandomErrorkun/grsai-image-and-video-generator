@@ -51,6 +51,7 @@ const SOURCE_BANANA = [
   "nano-banana-pro-cl",
   "nano-banana-pro-vip",
   "nano-banana-pro-4k-vip",
+  "nano-banana-3",
 ];
 
 const SOURCE_GPT = [
@@ -109,6 +110,7 @@ describe("image model tables", () => {
       "nano-banana-pro-cl": ["1K", "2K", "4K"],
       "nano-banana-pro-vip": ["1K", "2K"],
       "nano-banana-pro-4k-vip": ["4K"],
+      "nano-banana-3": ["1K", "2K", "4K"],
     });
     expect(GPT_IMAGE_QUALITY_OPTIONS).toEqual({
       "gpt-image-2": ["auto"],
@@ -154,6 +156,7 @@ describe("image model tables", () => {
     expect(nanoRatioOptions("nano-banana-pro")).toEqual([...NANO_BASE_RATIOS]);
     expect(nanoRatioOptions("nano-banana-2-lite")).toEqual([...NANO_EXTENDED_RATIOS]);
     expect(nanoRatioOptions("nano-banana-2-4k-cl")).toEqual([...NANO_EXTENDED_RATIOS]);
+    expect(nanoRatioOptions("nano-banana-3")).toEqual([...NANO_EXTENDED_RATIOS]);
     expect(gptRatioOptions("gpt-image-2.6")).toEqual([...GPT_IMAGE_RATIOS]);
     expect(gptRatioOptions("gpt-image-2.6-flare")).toEqual([...GPT_VIP_RATIOS]);
     // 1:3 和 3:1 只有像素系的比例表里有
@@ -168,7 +171,7 @@ describe("image model tables", () => {
 
 describe("video model table", () => {
   it("keeps the source project's order and specs", () => {
-    expect(VIDEO_MODEL_IDS).toEqual(["minimax-h3", "agnes-video-2.5", "wan-3.0"]);
+    expect(VIDEO_MODEL_IDS).toEqual(["minimax-h3", "agnes-video-2.5", "wan-3.0", "happywan"]);
 
     expect(videoAspectOptions("minimax-h3")).toEqual(["portrait", "landscape"]);
     expect(videoResolutions("minimax-h3")).toEqual(["480p", "768p", "1080p"]);
@@ -189,7 +192,7 @@ describe("video model table", () => {
     expect(videoSupportsFrames("agnes-video-2.5")).toBe(true);
     expect(videoDurationLimit("agnes-video-2.5", "2k")).toBe(12);
 
-    expect(videoAspectOptions("wan-3.0")).toEqual(["16:9", "9:16", "21:9", "4:3", "1:1", "3:4"]);
+    expect(videoAspectOptions("wan-3.0")).toEqual(["adaptive", "16:9", "9:16", "21:9", "4:3", "1:1", "3:4"]);
     expect(videoResolutions("wan-3.0")).toEqual(["480p", "720p", "1080p"]);
     expect([videoMaxImages("wan-3.0"), videoMaxAudios("wan-3.0")]).toEqual([10, 5]);
     expect(videoDurationBounds("wan-3.0")).toEqual([2, 30]);
@@ -197,6 +200,16 @@ describe("video model table", () => {
     expect(videoDefaultResolution("wan-3.0")).toBe("720p");
     expect(videoSupportsFrames("wan-3.0")).toBe(true);
     expect(videoDurationLimit("wan-3.0", "1080p")).toBe(30);
+
+    expect(videoAspectOptions("happywan")).toEqual(["adaptive", "16:9", "9:16", "21:9", "4:3", "1:1", "3:4"]);
+    expect(videoResolutions("happywan")).toEqual(["480p", "720p", "1080p"]);
+    expect([videoMaxImages("happywan"), videoMaxAudios("happywan")]).toEqual([50, 10]);
+    expect(videoDurationBounds("happywan")).toEqual([2, 45]);
+    expect(videoDefaultAspect("happywan")).toBe("16:9");
+    expect(videoDefaultResolution("happywan")).toBe("720p");
+    expect(videoSupportsFrames("happywan")).toBe(true);
+    expect(videoDurationLimit("happywan", "1080p")).toBe(45);
+    expect(videoConfigKeys("happywan")).toBeNull();
   });
 
   it("treats an unknown model like the first one, as the source does", () => {
@@ -226,7 +239,7 @@ describe("video model table", () => {
   it("gives every entry a hint key that exists in both translation tables", async () => {
     const en = (await import("../i18n/en.json")).default as Record<string, string>;
     const zh = (await import("../i18n/zh.json")).default as Record<string, string>;
-    for (const spec of VIDEO_MODELS) {
+    for (const spec of [...BANANA_MODELS, ...VIDEO_MODELS]) {
       if (!spec.hintKey) continue;
       expect(en[spec.hintKey], spec.hintKey).toBeTruthy();
       expect(zh[spec.hintKey], spec.hintKey).toBeTruthy();

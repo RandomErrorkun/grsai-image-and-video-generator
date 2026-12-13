@@ -530,6 +530,8 @@ export class PoseEngine {
     ];
     this.activeIndex = 0;
     this.selectedBoneName = null;
+    this.viewer.history = [];
+    this.viewer.future = [];
     this.loadActiveModel(null);
     this.callbacks.onBoneSelected(null);
     this.callbacks.onStateChange();
@@ -854,11 +856,20 @@ export class PoseEngine {
     if (!this.ready || payload.people.length === 0) return 0;
     if (plan.resetAll) this.resetCharacters(labelDefaults);
     const targets = plan.targets;
-    // 只套一个人的话排布只会把他挪回原点，不碰用户摆好的站位
-    const placements =
-      plan.layout && targets.filter((target) => target !== "skip").length >= 2
-        ? planPoseLayout(payload.people, { width: payload.width ?? 0, height: payload.height ?? 0 })
-        : null;
+    // 只拿实际参与套用的人物算排布，避免被跳过的人物扭曲身高/中心/pointmap 锚点判定；
+    // 只套一个人时排布只会把他挪回原点，不碰用户摆好的站位
+    const appliedIndices: number[] = [];
+    for (let i = 0; i < payload.people.length && i < targets.length; i += 1) {
+      if (targets[i] !== "skip") appliedIndices.push(i);
+    }
+    const placementByIndex = new Map<number, PoseTransform | null>();
+    if (plan.layout && appliedIndices.length >= 2) {
+      const planned = planPoseLayout(
+        appliedIndices.map((idx) => payload.people[idx]),
+        { width: payload.width ?? 0, height: payload.height ?? 0 },
+      );
+      appliedIndices.forEach((origIdx, pos) => placementByIndex.set(origIdx, planned[pos]));
+    }
     let applied = 0;
     let firstApplied = -1;
     let placed = false;
@@ -872,7 +883,7 @@ export class PoseEngine {
         if (target === "skip") continue;
         let index: number;
         if (target === "new") {
-          if (!this.addCharacter(labelDefaults, false)) break;
+          if (!this.addCharacter(labelDefaults, false)) continue;
           index = this.characters.length - 1;
         } else {
           index = Math.max(0, Math.trunc(target));
@@ -891,7 +902,7 @@ export class PoseEngine {
         if (ok) {
           applied += 1;
           if (firstApplied < 0) firstApplied = index;
-          const placement = placements?.[i];
+          const placement = placementByIndex.get(i) ?? null;
           if (placement) {
             this.setActiveTransform(placement);
             placed = true;
@@ -1336,6 +1347,8 @@ export class PoseEngine {
     }
 
     const active = this.activeCharacter();
+    this.viewer.history = [];
+    this.viewer.future = [];
     this.loadActiveModel(active.pose);
     this.updateCaptureCamera(true);
     this.selectedBoneName = null;
@@ -1345,19 +1358,54 @@ export class PoseEngine {
   }
 
   undo(): void {
-    this.restoreHistory(() => this.viewer.undo());
+    this.restoreHistory("undo");
   }
 
   redo(): void {
-    this.restoreHistory(() => this.viewer.redo());
+    this.restoreHistory("redo");
   }
 
-  /** 撤销与重做共用：先记下当前人偶的现场，再由 `onHistoryRestore` 判断这条记录属于哪个人偶。 */
-  private restoreHistory(action: () => void): void {
+  /**
+   * 撤销与重做共用：
+   * 先剔除栈顶已删除人偶的失效记录，再把当前激活人偶切回栈顶记录的主人，
+   * 让渲染核心把「主人自己的现场姿势」推入对面栈（future/history），确保多人编辑后 Ctrl+Z / Ctrl+Y 均可逆。
+   */
+  private restoreHistory(direction: "undo" | "redo"): void {
     if (!this.ready) return;
+    const stack = direction === "undo" ? this.viewer.history : this.viewer.future;
+    let ownerIndex = this.activeIndex;
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      let characterId: string | undefined;
+      try {
+        const parsed = JSON.parse(top) as { editorState?: { characterId?: string } };
+        characterId = parsed?.editorState?.characterId;
+      } catch {
+        characterId = undefined;
+      }
+      if (!characterId) {
+        ownerIndex = this.activeIndex;
+        break;
+      }
+      const found = this.characters.findIndex((char) => char.id === characterId);
+      if (found >= 0) {
+        ownerIndex = found;
+        break;
+      }
+      // 主人已被删除：直接丢弃该条陈旧记录，避免污染对面栈
+      stack.pop();
+    }
+    if (stack.length === 0) return;
+    if (ownerIndex !== this.activeIndex) {
+      this.switchCharacter(ownerIndex);
+    }
     this.livePoseBeforeHistory = this.snapshotActivePose();
     try {
-      action();
+      if (direction === "undo") {
+        this.viewer.undo();
+      } else {
+        this.viewer.redo();
+      }
     } finally {
       this.livePoseBeforeHistory = null;
     }

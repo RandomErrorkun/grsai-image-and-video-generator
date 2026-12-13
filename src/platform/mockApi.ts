@@ -266,8 +266,10 @@ export function createMockHttp(deps: MockHttpDeps): HttpApi {
     if (path === "/zh/models") {
       const sample = JSON.stringify([
         { name: "wan-3.0", type: "video", cost: 0, video: { "480p": 2700, "720p": 5400, "1080p": 10800 }, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },
+        { name: "happywan", type: "video", cost: 0, video: { "480p": 5100, "720p": 10200, "1080p": 20400 }, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },
         { name: "minimax-h3", type: "video", cost: 0, video: { "480p": 1000, "768p": 1400, "1080p": 3000 }, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },
         { name: "agnes-video-2.5", type: "video", cost: 0, video: { "720p": 2000, "1080p": 3400, "2k": 4600 }, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },
+        { name: "nano-banana-3", type: "image", cost: 1400, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },
         { name: "nano-banana-pro", type: "image", cost: 1800, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },
         { name: "nano-banana-2-lite", type: "image", cost: 440, errorReturn: true, violationReturn: true, closeModel: true, maintenance: "该模型维护中" },
         { name: "gpt-image-2.6", type: "image", cost: 600, errorReturn: true, violationReturn: true, closeModel: false, maintenance: "" },

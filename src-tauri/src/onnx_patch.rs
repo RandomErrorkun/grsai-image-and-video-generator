@@ -13,9 +13,18 @@ use std::path::Path;
 const MODEL_GRAPH: u32 = 7;
 const GRAPH_NODE: u32 = 1;
 const GRAPH_INITIALIZER: u32 = 5;
+const GRAPH_SPARSE_INITIALIZER: u32 = 15;
 const NODE_OP_TYPE: u32 = 4;
 const NODE_ATTRIBUTE: u32 = 5;
 const ATTRIBUTE_NAME: u32 = 1;
+const ATTRIBUTE_TENSOR: u32 = 5;
+const ATTRIBUTE_GRAPH: u32 = 6;
+const ATTRIBUTE_TENSORS: u32 = 10;
+const ATTRIBUTE_GRAPHS: u32 = 11;
+const ATTRIBUTE_SPARSE_TENSOR: u32 = 22;
+const ATTRIBUTE_SPARSE_TENSORS: u32 = 23;
+const SPARSE_VALUES: u32 = 1;
+const SPARSE_INDICES: u32 = 2;
 const TENSOR_EXTERNAL_DATA: u32 = 13;
 const ENTRY_KEY: u32 = 1;
 const ENTRY_VALUE: u32 = 2;
@@ -98,19 +107,22 @@ pub fn pb_parse(buf: &[u8]) -> Result<Vec<PbField>, String> {
         let value = match key & 7 {
             0 => PbValue::Varint(read_varint(buf, &mut pos)?),
             1 => {
-                let bytes = buf.get(pos..pos + 8).ok_or("truncated fixed64")?;
-                pos += 8;
+                let end = pos.checked_add(8).ok_or("fixed64 offset overflow")?;
+                let bytes = buf.get(pos..end).ok_or("truncated fixed64")?;
+                pos = end;
                 PbValue::Fixed64(bytes.try_into().expect("8 bytes"))
             }
             2 => {
                 let len = usize::try_from(read_varint(buf, &mut pos)?).map_err(|_| "length overflow")?;
-                let bytes = buf.get(pos..pos + len).ok_or("truncated bytes field")?;
-                pos += len;
+                let end = pos.checked_add(len).ok_or("bytes length overflow")?;
+                let bytes = buf.get(pos..end).ok_or("truncated bytes field")?;
+                pos = end;
                 PbValue::Bytes(bytes.to_vec())
             }
             5 => {
-                let bytes = buf.get(pos..pos + 4).ok_or("truncated fixed32")?;
-                pos += 4;
+                let end = pos.checked_add(4).ok_or("fixed32 offset overflow")?;
+                let bytes = buf.get(pos..end).ok_or("truncated fixed32")?;
+                pos = end;
                 PbValue::Fixed32(bytes.try_into().expect("4 bytes"))
             }
             other => return Err(format!("unsupported protobuf wire type {other}")),
@@ -152,97 +164,253 @@ fn attribute_named(field: &PbField, name: &str) -> bool {
         .is_some_and(|attr| attr.iter().any(|a| a.id == ATTRIBUTE_NAME && a.string() == Some(name)))
 }
 
-/// 遍历模型的全部节点（或全部 initializer）；回调返回新的字节以替换原条目，返回 None 表示不改。
-fn map_graph_nodes<F>(model: &[u8], initializers: bool, mut map: F) -> Result<Vec<u8>, String>
-where
-    F: FnMut(&[PbField]) -> Result<Option<Vec<u8>>, String>,
-{
+fn rewrite_tensor_external_data(
+    tensor_bytes: &[u8],
+    base_dir: &Path,
+    rewritten: &mut usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut tensor = pb_parse(tensor_bytes)?;
+    let mut changed = false;
+    for field in tensor.iter_mut() {
+        if field.id != TENSOR_EXTERNAL_DATA {
+            continue;
+        }
+        let entry_bytes = field
+            .bytes()
+            .ok_or("external_data is not length-delimited")?;
+        let mut entry = pb_parse(entry_bytes)?;
+        let has_location = entry
+            .iter()
+            .any(|e| e.id == ENTRY_KEY && e.string() == Some("location"));
+        if !has_location {
+            continue;
+        }
+        let location = entry
+            .iter()
+            .find(|e| e.id == ENTRY_VALUE)
+            .and_then(|e| e.string().map(str::to_string));
+        if let Some(location) = location {
+            let location_path = Path::new(&location);
+            if !location_path.is_absolute() {
+                let absolute = base_dir.join(location_path);
+                for e in entry.iter_mut() {
+                    if e.id == ENTRY_VALUE {
+                        e.value = PbValue::Bytes(absolute.to_string_lossy().as_bytes().to_vec());
+                    }
+                }
+                field.value = PbValue::Bytes(pb_encode(&entry));
+                changed = true;
+                *rewritten += 1;
+            }
+        }
+    }
+    Ok(if changed { Some(pb_encode(&tensor)) } else { None })
+}
+
+fn rewrite_sparse_tensor_external_data(
+    sparse_bytes: &[u8],
+    base_dir: &Path,
+    rewritten: &mut usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut sparse = pb_parse(sparse_bytes)?;
+    let mut changed = false;
+    for field in sparse.iter_mut() {
+        if field.id != SPARSE_VALUES && field.id != SPARSE_INDICES {
+            continue;
+        }
+        let bytes = field.bytes().ok_or("sparse tensor field is not length-delimited")?;
+        if let Some(replacement) = rewrite_tensor_external_data(bytes, base_dir, rewritten)? {
+            field.value = PbValue::Bytes(replacement);
+            changed = true;
+        }
+    }
+    Ok(if changed { Some(pb_encode(&sparse)) } else { None })
+}
+
+fn rewrite_attribute(
+    attr_bytes: &[u8],
+    strip_allowzero: bool,
+    base_dir: Option<&Path>,
+    stripped: &mut usize,
+    rewritten: &mut usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut attr = pb_parse(attr_bytes)?;
+    let mut changed = false;
+    for field in attr.iter_mut() {
+        match field.id {
+            ATTRIBUTE_TENSOR | ATTRIBUTE_TENSORS => {
+                if let Some(dir) = base_dir {
+                    let bytes = field.bytes().ok_or("attribute tensor is not length-delimited")?;
+                    if let Some(replacement) = rewrite_tensor_external_data(bytes, dir, rewritten)? {
+                        field.value = PbValue::Bytes(replacement);
+                        changed = true;
+                    }
+                }
+            }
+            ATTRIBUTE_GRAPH | ATTRIBUTE_GRAPHS => {
+                let bytes = field.bytes().ok_or("attribute subgraph is not length-delimited")?;
+                if let Some(replacement) =
+                    rewrite_graph(bytes, strip_allowzero, base_dir, stripped, rewritten)?
+                {
+                    field.value = PbValue::Bytes(replacement);
+                    changed = true;
+                }
+            }
+            ATTRIBUTE_SPARSE_TENSOR | ATTRIBUTE_SPARSE_TENSORS => {
+                if let Some(dir) = base_dir {
+                    let bytes = field.bytes().ok_or("attribute sparse tensor is not length-delimited")?;
+                    if let Some(replacement) = rewrite_sparse_tensor_external_data(bytes, dir, rewritten)? {
+                        field.value = PbValue::Bytes(replacement);
+                        changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(if changed { Some(pb_encode(&attr)) } else { None })
+}
+
+fn rewrite_node(
+    node_bytes: &[u8],
+    strip_allowzero: bool,
+    base_dir: Option<&Path>,
+    stripped: &mut usize,
+    rewritten: &mut usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let node = pb_parse(node_bytes)?;
+    let is_reshape = strip_allowzero && is_op(&node, "Reshape");
+    let mut changed = false;
+    let mut out = Vec::with_capacity(node.len());
+    for mut field in node {
+        if field.id == NODE_ATTRIBUTE {
+            if is_reshape && attribute_named(&field, "allowzero") {
+                *stripped += 1;
+                changed = true;
+                continue;
+            }
+            let bytes = field.bytes().ok_or("node attribute is not length-delimited")?;
+            if let Some(replacement) =
+                rewrite_attribute(bytes, strip_allowzero, base_dir, stripped, rewritten)?
+            {
+                field.value = PbValue::Bytes(replacement);
+                changed = true;
+            }
+        }
+        out.push(field);
+    }
+    Ok(if changed { Some(pb_encode(&out)) } else { None })
+}
+
+fn rewrite_graph(
+    graph_bytes: &[u8],
+    strip_allowzero: bool,
+    base_dir: Option<&Path>,
+    stripped: &mut usize,
+    rewritten: &mut usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut graph = pb_parse(graph_bytes)?;
+    let mut changed = false;
+    for entry in graph.iter_mut() {
+        match entry.id {
+            GRAPH_NODE => {
+                let bytes = entry.bytes().ok_or("graph node is not length-delimited")?;
+                if let Some(replacement) =
+                    rewrite_node(bytes, strip_allowzero, base_dir, stripped, rewritten)?
+                {
+                    entry.value = PbValue::Bytes(replacement);
+                    changed = true;
+                }
+            }
+            GRAPH_INITIALIZER => {
+                if let Some(dir) = base_dir {
+                    let bytes = entry.bytes().ok_or("graph initializer is not length-delimited")?;
+                    if let Some(replacement) = rewrite_tensor_external_data(bytes, dir, rewritten)? {
+                        entry.value = PbValue::Bytes(replacement);
+                        changed = true;
+                    }
+                }
+            }
+            GRAPH_SPARSE_INITIALIZER => {
+                if let Some(dir) = base_dir {
+                    let bytes = entry.bytes().ok_or("graph sparse initializer is not length-delimited")?;
+                    if let Some(replacement) =
+                        rewrite_sparse_tensor_external_data(bytes, dir, rewritten)?
+                    {
+                        entry.value = PbValue::Bytes(replacement);
+                        changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(if changed { Some(pb_encode(&graph)) } else { None })
+}
+
+/// 单遍改写模型：同时处理 Reshape `allowzero` 摘除与外部权重绝对化（含嵌套子图与 Constant 节点属性），
+/// 未命中的节点/权重保持原字节不重复编码。
+pub fn patch_for_directml(model: &[u8], base_dir: &Path) -> Result<(Vec<u8>, usize, usize), String> {
     let mut top = pb_parse(model)?;
+    let mut stripped = 0usize;
+    let mut rewritten = 0usize;
+    let mut changed = false;
     for field in top.iter_mut() {
         if field.id != MODEL_GRAPH {
             continue;
         }
-        let graph_bytes = field.bytes().ok_or("model graph is not length-delimited")?.to_vec();
-        let mut graph = pb_parse(&graph_bytes)?;
-        for entry in graph.iter_mut() {
-            let is_target = if initializers {
-                entry.id == GRAPH_INITIALIZER
-            } else {
-                entry.id == GRAPH_NODE
-            };
-            if !is_target {
-                continue;
-            }
-            let entry_bytes = entry.bytes().ok_or("graph entry is not length-delimited")?.to_vec();
-            let parsed = pb_parse(&entry_bytes)?;
-            if let Some(replacement) = map(&parsed)? {
-                entry.value = PbValue::Bytes(replacement);
-            }
+        let graph_bytes = field.bytes().ok_or("model graph is not length-delimited")?;
+        if let Some(replacement) =
+            rewrite_graph(graph_bytes, true, Some(base_dir), &mut stripped, &mut rewritten)?
+        {
+            field.value = PbValue::Bytes(replacement);
+            changed = true;
         }
-        field.value = PbValue::Bytes(pb_encode(&graph));
     }
-    Ok(pb_encode(&top))
+    Ok((if changed { pb_encode(&top) } else { model.to_vec() }, stripped, rewritten))
 }
 
-/// 去掉全部 Reshape 节点的 `allowzero` 属性，返回 (新模型字节, 摘掉的属性个数)。
+/// 去掉全部 Reshape 节点的 `allowzero` 属性（含嵌套子图），返回 (新模型字节, 摘掉的属性个数)。
 pub fn strip_reshape_allowzero(model: &[u8]) -> Result<(Vec<u8>, usize), String> {
+    let mut top = pb_parse(model)?;
     let mut stripped = 0usize;
-    let out = map_graph_nodes(model, false, |node| {
-        if !is_op(node, "Reshape") {
-            return Ok(None);
+    let mut rewritten = 0usize;
+    let mut changed = false;
+    for field in top.iter_mut() {
+        if field.id != MODEL_GRAPH {
+            continue;
         }
-        let before = node.len();
-        let kept: Vec<PbField> = node
-            .iter()
-            .filter(|f| !attribute_named(f, "allowzero"))
-            .cloned()
-            .collect();
-        stripped += before - kept.len();
-        Ok(Some(pb_encode(&kept)))
-    })?;
-    Ok((out, stripped))
+        let graph_bytes = field.bytes().ok_or("model graph is not length-delimited")?;
+        if let Some(replacement) =
+            rewrite_graph(graph_bytes, true, None, &mut stripped, &mut rewritten)?
+        {
+            field.value = PbValue::Bytes(replacement);
+            changed = true;
+        }
+    }
+    Ok((if changed { pb_encode(&top) } else { model.to_vec() }, stripped))
 }
 
-/// 把外部权重文件（`*.onnx.data`）的相对位置改写成基于 `base_dir` 的绝对路径，
+/// 把外部权重文件（`*.onnx.data`）的相对位置改写成基于 `base_dir` 的绝对路径（含 Constant 节点与嵌套子图），
 /// 这样从内存加载模型时 ONNX Runtime 也能找到权重。返回 (新模型字节, 改写的条目数)。
 pub fn absolutize_external_data(model: &[u8], base_dir: &Path) -> Result<(Vec<u8>, usize), String> {
+    let mut top = pb_parse(model)?;
+    let mut stripped = 0usize;
     let mut rewritten = 0usize;
-    let out = map_graph_nodes(model, true, |tensor| {
-        let mut changed = false;
-        let mut entries: Vec<PbField> = Vec::with_capacity(tensor.len());
-        for field in tensor {
-            let mut field = field.clone();
-            if field.id == TENSOR_EXTERNAL_DATA {
-                let entry_bytes = field
-                    .bytes()
-                    .ok_or("external_data is not length-delimited")?
-                    .to_vec();
-                let mut entry = pb_parse(&entry_bytes)?;
-                let location = entry
-                    .iter()
-                    .find(|e| e.id == ENTRY_KEY && e.string() == Some("location"))
-                    .and_then(|_| entry.iter().find(|e| e.id == ENTRY_VALUE))
-                    .and_then(|e| e.string().map(str::to_string));
-                if let Some(location) = location {
-                    let location_path = Path::new(&location);
-                    if !location_path.is_absolute() {
-                        let absolute = base_dir.join(location_path);
-                        for e in entry.iter_mut() {
-                            if e.id == ENTRY_VALUE {
-                                e.value = PbValue::Bytes(absolute.to_string_lossy().as_bytes().to_vec());
-                            }
-                        }
-                        changed = true;
-                        rewritten += 1;
-                    }
-                }
-                field.value = PbValue::Bytes(pb_encode(&entry));
-            }
-            entries.push(field);
+    let mut changed = false;
+    for field in top.iter_mut() {
+        if field.id != MODEL_GRAPH {
+            continue;
         }
-        Ok(if changed { Some(pb_encode(&entries)) } else { None })
-    })?;
-    Ok((out, rewritten))
+        let graph_bytes = field.bytes().ok_or("model graph is not length-delimited")?;
+        if let Some(replacement) =
+            rewrite_graph(graph_bytes, false, Some(base_dir), &mut stripped, &mut rewritten)?
+        {
+            field.value = PbValue::Bytes(replacement);
+            changed = true;
+        }
+    }
+    Ok((if changed { pb_encode(&top) } else { model.to_vec() }, rewritten))
 }
 
 #[cfg(test)]
@@ -305,6 +473,10 @@ mod tests {
     fn parse_rejects_truncated_input() {
         // 长度前缀声明 10 字节，实际只有 3 字节
         assert!(pb_parse(&[0x0a, 0x0a, 1, 2, 3]).is_err());
+        // 极大长度 varint 不应溢出 panic
+        let mut huge = vec![0x0a];
+        write_varint(u64::MAX, &mut huge);
+        assert!(pb_parse(&huge).is_err());
         assert!(pb_parse(&[0x08]).is_err());
         assert!(pb_parse(&[0x0b]).is_err()); // 不支持的 wire type 3
     }
@@ -410,5 +582,58 @@ mod tests {
         let (stripped_model, stripped) = strip_reshape_allowzero(&patched).unwrap();
         assert_eq!(stripped, 1);
         assert_eq!(pb_parse(&stripped_model).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn patches_constant_external_tensors_and_nested_subgraphs_in_one_pass() {
+        let entry = |key: &str, value: &str| {
+            pb_encode(&[bytes_field(ENTRY_KEY, key.as_bytes()), bytes_field(ENTRY_VALUE, value.as_bytes())])
+        };
+        let ext_tensor = pb_encode(&[
+            bytes_field(8, b"c1"),
+            bytes_field(TENSOR_EXTERNAL_DATA, &entry("location", "weights.onnx.data")),
+        ]);
+        let const_node = pb_encode(&[
+            bytes_field(NODE_OP_TYPE, b"Constant"),
+            bytes_field(
+                NODE_ATTRIBUTE,
+                &pb_encode(&[bytes_field(ATTRIBUTE_NAME, b"value"), bytes_field(ATTRIBUTE_TENSOR, &ext_tensor)]),
+            ),
+        ]);
+        let subgraph = pb_encode(&[
+            bytes_field(GRAPH_NODE, &node("Reshape", &["allowzero"])),
+            bytes_field(GRAPH_INITIALIZER, &ext_tensor),
+        ]);
+        let if_node = pb_encode(&[
+            bytes_field(NODE_OP_TYPE, b"If"),
+            bytes_field(
+                NODE_ATTRIBUTE,
+                &pb_encode(&[bytes_field(ATTRIBUTE_NAME, b"then_branch"), bytes_field(ATTRIBUTE_GRAPH, &subgraph)]),
+            ),
+        ]);
+        // 字符串属性 (AttributeProto.s = 4) 不能被误当成 TensorProto 解析
+        let string_attr_node = pb_encode(&[
+            bytes_field(NODE_OP_TYPE, b"Pad"),
+            bytes_field(
+                NODE_ATTRIBUTE,
+                &pb_encode(&[bytes_field(ATTRIBUTE_NAME, b"mode"), bytes_field(4, b"constant")]),
+            ),
+        ]);
+        let top_graph = pb_encode(&[
+            bytes_field(GRAPH_NODE, &const_node),
+            bytes_field(GRAPH_NODE, &if_node),
+            bytes_field(GRAPH_NODE, &string_attr_node),
+        ]);
+        let original = pb_encode(&[bytes_field(MODEL_GRAPH, &top_graph)]);
+
+        let base = Path::new(r"E:\models\pose2d");
+        let (patched, stripped, rewritten) = patch_for_directml(&original, base).unwrap();
+        assert_eq!(stripped, 1);
+        assert_eq!(rewritten, 2);
+        // 再跑一遍应当零改动
+        let (again, stripped2, rewritten2) = patch_for_directml(&patched, base).unwrap();
+        assert_eq!(stripped2, 0);
+        assert_eq!(rewritten2, 0);
+        assert_eq!(again, patched);
     }
 }

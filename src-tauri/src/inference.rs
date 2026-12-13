@@ -420,12 +420,6 @@ impl EngineInner {
         gpu_device_id: u32,
         dml_patch: bool,
     ) -> Result<&mut CachedSession, String> {
-        if !model_path.is_file() {
-            return Err(format!(
-                "Model file not found at {}. Please download or place it in models/.",
-                model_path.display()
-            ));
-        }
         let model_key = model_path.to_string_lossy().to_string();
         let norm_ep = if ep_mode == "cpu" || self.dml_broken.contains(&model_key) {
             "cpu"
@@ -436,6 +430,12 @@ impl EngineInner {
         let key = (model_key, norm_ep.to_string(), effective_dev);
 
         if !self.sessions.contains_key(&key) {
+            if !model_path.is_file() {
+                return Err(format!(
+                    "Model file not found at {}. Please download or place it in models/.",
+                    model_path.display()
+                ));
+            }
             // 先腾后建：最久没用的会话先释放，免得新旧会话同时占着显存把峰值顶上去
             if self.lru.len() >= MAX_CACHED_SESSIONS {
                 if let Some(oldest) = self.lru.pop_front() {
@@ -508,9 +508,17 @@ fn gpu_display_label(device_id: u32) -> String {
 fn prepare_dml_model_bytes(model_path: &Path) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(model_path)
         .map_err(|e| format!("Failed to read ONNX model '{}': {e}", model_path.display()))?;
-    let (patched, _) = crate::onnx_patch::strip_reshape_allowzero(&bytes)?;
-    let base_dir = model_path.parent().unwrap_or(Path::new("."));
-    let (patched, _) = crate::onnx_patch::absolutize_external_data(&patched, base_dir)?;
+    let raw_parent = model_path.parent().unwrap_or(Path::new(""));
+    let base_dir = if raw_parent.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else if raw_parent.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(raw_parent))
+            .unwrap_or_else(|_| raw_parent.to_path_buf())
+    } else {
+        raw_parent.to_path_buf()
+    };
+    let (patched, _, _) = crate::onnx_patch::patch_for_directml(&bytes, &base_dir)?;
     Ok(patched)
 }
 
@@ -608,7 +616,7 @@ fn input_spatial_dims(session: &Session, default_h: usize, default_w: usize) -> 
 
 fn run_nchw_single_input(
     session: &mut Session,
-    input_f32: Array4<f32>,
+    input_f32: &Array4<f32>,
 ) -> Result<Vec<(Vec<usize>, Vec<f32>)>, String> {
     let use_fp16 = input_is_fp16(session);
     let mut results = Vec::new();
@@ -623,7 +631,7 @@ fn run_nchw_single_input(
         }
     } else {
         let outputs = session
-            .run(ort::inputs![TensorRef::from_array_view(&input_f32)
+            .run(ort::inputs![TensorRef::from_array_view(input_f32)
                 .map_err(|e| format!("Failed to create fp32 input tensor: {e}"))?])
             .map_err(|e| format!("ONNX inference failed: {e}"))?;
         for idx in 0..outputs.len() {
@@ -733,7 +741,7 @@ fn run_depth_pipeline(
         let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let provider = cached.provider.clone();
-        let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
+        let outputs = run_nchw_single_input(&mut cached.session, &tensor)?;
         (provider, outputs)
     };
 
@@ -894,7 +902,7 @@ fn run_yolox_detector(
                 tensor[[0, 2, y, x]] = f32::from(px[0]);
             }
         }
-        let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
+        let outputs = run_nchw_single_input(&mut cached.session, &tensor)?;
         (in_h, in_w, outputs)
     };
 
@@ -1006,25 +1014,19 @@ fn run_with_cpu_fallback(
     ep_mode: &str,
     gpu_device_id: u32,
     dml_patch: bool,
-    input: Array4<f32>,
+    input: &Array4<f32>,
 ) -> Result<(Vec<(Vec<usize>, Vec<f32>)>, String), String> {
-    let retry_input = if ep_mode == "cpu" { None } else { Some(input.clone()) };
-    let first = {
+    let (outputs, provider) = {
         let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, dml_patch)?;
         let provider = cached.provider.clone();
         (run_nchw_single_input(&mut cached.session, input), provider)
     };
-    let (outputs, provider) = first;
     if provider != "CPU" {
         if let Err(_message) = outputs {
             // 显卡会话整条丢掉后换 CPU 会话重跑；失败原因不再上抛，由提供程序名称如实反映回退
-            let input = retry_input.ok_or("GPU retry input missing")?;
-            {
-                let mut guard = lock_engine(state);
-                guard.mark_dml_broken(model_path);
-            }
             let mut guard = lock_engine(state);
+            guard.mark_dml_broken(model_path);
             let cached = guard.get_or_load(runtime_dll, model_path, "cpu", 0, false)?;
             let outputs = run_nchw_single_input(&mut cached.session, input)?;
             return Ok((outputs, "CPU (GPU run failed)".to_string()));
@@ -1063,15 +1065,31 @@ fn resample_rect_tensor(
     bgr: bool,
 ) -> Array4<f32> {
     let (img_w, img_h) = (rgb.width() as usize, rgb.height() as usize);
+    let inv_std = [1.0 / std[0], 1.0 / std[1], 1.0 / std[2]];
+    let pad_val = [-mean[0] * inv_std[0], -mean[1] * inv_std[1], -mean[2] * inv_std[2]];
+    let mut tensor = Array4::<f32>::zeros((1, 3, out_h, out_w));
+    let plane_len = out_h * out_w;
+    if img_w == 0 || img_h == 0 || plane_len == 0 {
+        if let Some(slice) = tensor.as_slice_mut() {
+            let (p0, rest) = slice.split_at_mut(plane_len);
+            let (p1, p2) = rest.split_at_mut(plane_len);
+            p0.fill(pad_val[0]);
+            p1.fill(pad_val[1]);
+            p2.fill(pad_val[2]);
+        }
+        return tensor;
+    }
     let raw = rgb.as_raw();
     let stride = img_w * 3;
     // 横竖两个方向的可分离插值表：(源下标 i0, 源下标 i1, 权重, 是否落在图内)
+    // 像素中心范围 [-0.5, limit - 0.5] 均属于源像素覆盖范围，避免放大时四周出现半像素黑边
     let axis = |count: usize, origin: f32, extent: f32, limit: usize| -> Vec<(usize, usize, f32, bool)> {
+        let max_idx = (limit - 1) as f32;
         (0..count)
             .map(|i| {
                 let s = origin + ((i as f32 + 0.5) * extent) / count as f32 - 0.5;
-                let inside = s >= 0.0 && s <= (limit - 1) as f32;
-                let s = s.clamp(0.0, (limit - 1) as f32);
+                let inside = s >= -0.5 && s <= limit as f32 - 0.5;
+                let s = s.clamp(0.0, max_idx);
                 let i0 = s.floor() as usize;
                 (i0, (i0 + 1).min(limit - 1), s - i0 as f32, inside)
             })
@@ -1080,22 +1098,41 @@ fn resample_rect_tensor(
     let xs = axis(out_w, rect[0], rect[2], img_w);
     let ys = axis(out_h, rect[1], rect[3], img_h);
 
-    let mut tensor = Array4::<f32>::zeros((1, 3, out_h, out_w));
+    let (ch0, ch1, ch2) = if bgr { (2usize, 1usize, 0usize) } else { (0usize, 1usize, 2usize) };
+    let slice = tensor.as_slice_mut().expect("contiguous tensor");
+    let (p0, rest) = slice.split_at_mut(plane_len);
+    let (p1, p2) = rest.split_at_mut(plane_len);
     for (y, &(y0, y1, fy, row_inside)) in ys.iter().enumerate() {
-        let (row0, row1) = (&raw[y0 * stride..(y0 + 1) * stride], &raw[y1 * stride..(y1 + 1) * stride]);
+        let dst = y * out_w..(y + 1) * out_w;
+        if !row_inside {
+            p0[dst.clone()].fill(pad_val[0]);
+            p1[dst.clone()].fill(pad_val[1]);
+            p2[dst].fill(pad_val[2]);
+            continue;
+        }
+        let row0 = &raw[y0 * stride..(y0 + 1) * stride];
+        let row1 = &raw[y1 * stride..(y1 + 1) * stride];
+        let (d0, d1, d2) = (&mut p0[dst.clone()], &mut p1[dst.clone()], &mut p2[dst]);
+        let inv_fy = 1.0 - fy;
         for (x, &(x0, x1, fx, inside)) in xs.iter().enumerate() {
-            for c in 0..3 {
-                let value = if inside && row_inside {
-                    let ch = if bgr { 2 - c } else { c };
-                    let top = f32::from(row0[x0 * 3 + ch]) * (1.0 - fx) + f32::from(row0[x1 * 3 + ch]) * fx;
-                    let bottom =
-                        f32::from(row1[x0 * 3 + ch]) * (1.0 - fx) + f32::from(row1[x1 * 3 + ch]) * fx;
-                    top * (1.0 - fy) + bottom * fy
-                } else {
-                    0.0
-                };
-                tensor[[0, c, y, x]] = (value - mean[c]) / std[c];
+            if !inside {
+                d0[x] = pad_val[0];
+                d1[x] = pad_val[1];
+                d2[x] = pad_val[2];
+                continue;
             }
+            let inv_fx = 1.0 - fx;
+            let base0 = x0 * 3;
+            let base1 = x1 * 3;
+            let v0 = (f32::from(row0[base0 + ch0]) * inv_fx + f32::from(row0[base1 + ch0]) * fx) * inv_fy
+                + (f32::from(row1[base0 + ch0]) * inv_fx + f32::from(row1[base1 + ch0]) * fx) * fy;
+            let v1 = (f32::from(row0[base0 + ch1]) * inv_fx + f32::from(row0[base1 + ch1]) * fx) * inv_fy
+                + (f32::from(row1[base0 + ch1]) * inv_fx + f32::from(row1[base1 + ch1]) * fx) * fy;
+            let v2 = (f32::from(row0[base0 + ch2]) * inv_fx + f32::from(row0[base1 + ch2]) * fx) * inv_fy
+                + (f32::from(row1[base0 + ch2]) * inv_fx + f32::from(row1[base1 + ch2]) * fx) * fy;
+            d0[x] = (v0 - mean[0]) * inv_std[0];
+            d1[x] = (v1 - mean[1]) * inv_std[1];
+            d2[x] = (v2 - mean[2]) * inv_std[2];
         }
     }
     tensor
@@ -1127,7 +1164,7 @@ fn run_rfdetr_detector(
         ep_mode,
         gpu_device_id,
         false,
-        tensor,
+        &tensor,
     )?;
     if outputs.len() < 2 {
         return Err(format!(
@@ -1262,9 +1299,11 @@ fn run_sapiens2_pose(
             ep_mode,
             gpu_device_id,
             needs_dml_patch(model_id),
-            tensor,
+            &tensor,
         )?;
-        provider = used;
+        if used == "CPU (GPU run failed)" || provider != "CPU (GPU run failed)" {
+            provider = used;
+        }
         let (shape, data) = outputs
             .first()
             .ok_or("Sapiens2 returned no heatmap output")?;
@@ -1421,7 +1460,7 @@ fn run_dwpose_person(
         let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
         let (tensor, rect) = crop_person_for_simcc(rgb, bbox, tw, th);
         let provider = cached.provider.clone();
-        let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
+        let outputs = run_nchw_single_input(&mut cached.session, &tensor)?;
         (th, tw, (outputs, rect), provider)
     };
     let (outputs, [left, top, bw, bh]) = outputs;
@@ -1619,7 +1658,7 @@ fn run_yolo11_pose(
         let mut guard = lock_engine(state);
         let cached = guard.get_or_load(runtime_dll, model_path, ep_mode, gpu_device_id, false)?;
         let provider = cached.provider.clone();
-        let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
+        let outputs = run_nchw_single_input(&mut cached.session, &tensor)?;
         (provider, outputs)
     };
 
@@ -1854,7 +1893,7 @@ fn run_pose3d_pipeline(
             let (th, tw) = input_spatial_dims(&cached.session, 384, 288);
             let (tensor, rect) = crop_person_for_simcc(&rgb, bbox, tw, th);
             let provider = cached.provider.clone();
-            let outputs = run_nchw_single_input(&mut cached.session, tensor)?;
+            let outputs = run_nchw_single_input(&mut cached.session, &tensor)?;
             (th, tw, outputs, rect, provider)
         };
         final_provider = provider;
@@ -2063,6 +2102,22 @@ fn run_pointmap_pipeline(
         ep_mode,
         gpu_device_id,
     )?;
+    // 若兜底 2D 结果已不可信，立刻短路返回 0 人，避免白白加载数 GB 的 pointmap 模型
+    let mut paired: Vec<((DetectedPerson2D, Vec<Keypoint2D>), DetBox)> =
+        people2d.into_iter().zip(detection.boxes).collect();
+    drop_unconfident_fallback_people(detection.fallback, &mut paired, |((person, _), _)| &person.body);
+    if paired.is_empty() {
+        return Ok(Pose3DExtractResult {
+            width: orig_w,
+            height: orig_h,
+            people: Vec::new(),
+            provider: "CPU".to_string(),
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+            resized_input,
+            detector_fallback: detection.fallback,
+            detector_degenerate: detection.degenerate,
+        });
+    }
 
     // int8 量化版只适合 CPU
     let ep_mode = if is_cpu_only(model_id) { "cpu" } else { ep_mode };
@@ -2083,14 +2138,22 @@ fn run_pointmap_pipeline(
         ep_mode,
         gpu_device_id,
         needs_dml_patch(model_id),
-        tensor,
+        &tensor,
     )?;
     // 输出名随模型大小而变，按位置读：第 0 个是坐标图 [1, 3, H, W]，第 1 个是 scale
     let (map_shape, map_data) = outputs.first().ok_or("Pointmap returned no output")?;
+    if map_shape.len() != 4
+        || map_shape[1] != 3
+        || map_shape[2] == 0
+        || map_shape[3] == 0
+        || map_data.len() < 3 * map_shape[2] * map_shape[3]
+    {
+        return Err(format!("Unexpected pointmap output shape: {map_shape:?}"));
+    }
     let scale = outputs.get(1).and_then(|(_, data)| data.first().copied()).unwrap_or(1.0);
 
-    let mut people = Vec::with_capacity(people2d.len());
-    for ((person2d, coco17), bbox) in people2d.iter().zip(&detection.boxes) {
+    let mut people = Vec::with_capacity(paired.len());
+    for ((person2d, coco17), bbox) in &paired {
         let mut points: Vec<(Keypoint2D, [f32; 3])> = Vec::with_capacity(coco17.len());
         let mut off_canvas: Vec<usize> = Vec::new();
         for (index, pt) in coco17.iter().enumerate() {
@@ -2131,7 +2194,6 @@ fn run_pointmap_pipeline(
         });
     }
 
-    drop_unconfident_fallback_people(detection.fallback, &mut people, |person| &person.body);
     Ok(Pose3DExtractResult {
         width: orig_w,
         height: orig_h,

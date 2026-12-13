@@ -799,5 +799,8 @@
   "settings.image_resize.save_to_input.title": "将缩放结果保存到 input/",
   "settings.image_resize.save_to_input.content": "默认关闭（缩放图仅在内存中使用，用完即释放）；开启后会按日期归档保存到 input/YYYY-MM-DD/",
   "settings.models.save_to_input.title": "自动将提取结果保存到 input/",
-  "settings.models.save_to_input.content": "默认关闭（预览、复制、保存到输出目录与套用 3D 人偶均纯内存运行，仅发往参考图区时按需落盘）；开启后每次提取自动归档到 input/YYYY-MM-DD/"
+  "settings.models.save_to_input.content": "默认关闭（预览、复制、保存到输出目录与套用 3D 人偶均纯内存运行，仅发往参考图区时按需落盘）；开启后每次提取自动归档到 input/YYYY-MM-DD/",
+  "generator.hint_nano_banana_3": "提示：nano-banana-3 支持 1K/2K/4K（不支持 8K），可通过提示词进行图层拆分与透明背景（仅输出 PNG）；拆分图层返回多张图片仍按单次调用计费。",
+  "video.aspect.adaptive": "自适应",
+  "video.hint_happywan": "提示：happywan 支持 480p/720p/1080p 与 2-45 秒视频；最多 50 张参考图、10 段参考视频（总时长 ≤45 秒，按输出分辨率单价叠加计费）和 10 段参考音频（总时长 ≤45 秒）。首尾帧模式与参考图、音频、视频互斥。"
 }

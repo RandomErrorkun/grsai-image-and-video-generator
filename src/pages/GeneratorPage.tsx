@@ -286,6 +286,7 @@ export default function GeneratorPage() {
               {t(vipModerationRetry ? "generator.vip_hint_enabled" : "generator.vip_hint_disabled")}
             </p>
           ) : null}
+          {banana?.hintKey ? <p className="generator__hint">{t(banana.hintKey)}</p> : null}
         </div>
 
         <div className="generator__middle">

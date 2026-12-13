@@ -108,13 +108,20 @@ const KNOWN_DIVERGENCES: Array<{
   },
   {
     where: (params) => params.model === "agnes-video-2.5" && Array.isArray(params.refVideos) && params.refVideos.length > 0,
-    patch: (params, expected) => ({
-      ...expected,
-      videos: (params.refVideos as string[]).map((url) => ({ url, requireAudio: false })),
-    }),
+    patch: (params, expected) => {
+      const next: Record<string, unknown> = { ...expected };
+      if (params.firstFrame || params.lastFrame) {
+        delete next.videos;
+        return next;
+      }
+      return {
+        ...next,
+        videos: (params.refVideos as string[]).map((url) => ({ url, requireAudio: false })),
+      };
+    },
     reason:
-      "agnes-video 接口文档（https://qmy27nhsd9.apifox.cn/523334530e0，2026-11-25 核对）：videos 是对象数组，每项带 url、startSeconds 和 requireAudio。" +
-      "源项目预留的是字符串数组。",
+      "agnes-video / wan-video 接口文档（2026-11-25 / 2026-12-10 核对）：videos 是对象数组，且首尾帧模式与 images/audios/videos 互斥。" +
+      "源项目预留的是字符串数组且未在首尾帧模式下剔除 videos。",
   },
   {
     where: (params) => params.model === "minimax-h3" && params.aspectRatio === "square",

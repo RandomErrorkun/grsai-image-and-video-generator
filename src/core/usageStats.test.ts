@@ -54,11 +54,20 @@ describe("usageStats credit calculation & refund rules", () => {
     const img = calculateTaskUsage(task({ model: "nano-banana-pro", status: "succeeded" }), pricing);
     expect(img).toMatchObject({ kind: "image", credits: 1800, charged: true });
 
+    const banana3 = calculateTaskUsage(task({ id: "img-3", model: "nano-banana-3", status: "succeeded" }), pricing);
+    expect(banana3).toMatchObject({ kind: "image", credits: 1400, charged: true });
+
     const vid = calculateTaskUsage(
       task({ id: "v-1", model: "wan-3.0", image_size: "1080p", duration: 10, status: "succeeded" }),
       pricing,
     );
     expect(vid).toMatchObject({ kind: "video", credits: 108000, charged: true });
+
+    const happy = calculateTaskUsage(
+      task({ id: "v-happy", model: "happywan", image_size: "720p", duration: 10, status: "succeeded" }),
+      pricing,
+    );
+    expect(happy).toMatchObject({ kind: "video", credits: 102000, charged: true });
 
     const agnes = calculateTaskUsage(
       task({ id: "v-2", model: "agnes-video-2.5", image_size: "2K", duration: 6, status: "succeeded" }),

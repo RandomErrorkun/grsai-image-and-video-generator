@@ -56,6 +56,8 @@ export class PoseViewerCore {
   selectedIKEffector: unknown;
   selectedPoleTarget: unknown;
   directDrag: { active: boolean } | null;
+  history: string[];
+  future: string[];
   maxHistory: number;
   initialized: boolean;
   options: Record<string, unknown>;

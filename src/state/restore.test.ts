@@ -40,6 +40,7 @@ describe("history restore route", () => {
         ["minimax-h3", "video"],
         ["agnes-video-2.5", "video"],
         ["wan-3.0", "video"],
+        ["happywan", "video"],
         ["nano-banana-2-lite", "generator"],
         ["gpt-image-2", "generator"],
         ["no-such-model", "generator"],
