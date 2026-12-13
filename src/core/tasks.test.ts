@@ -52,6 +52,7 @@ interface Row {
 
 interface HarnessOptions {
   submitConcurrency?: number;
+  now?: () => Date;
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -122,7 +123,7 @@ function harness(options: HarnessOptions = {}) {
       },
     },
     http,
-    now: () => new Date(2026, 10, 24, 23, 5, 7),
+    now: options.now ?? (() => new Date(2026, 10, 24, 23, 5, 7)),
     sleep: async (ms) => {
       state.slept += ms;
     },
@@ -160,7 +161,11 @@ describe("task lifecycle", () => {
       { type: "submitted", taskId: SERVER_ID },
       { type: "progress", progress: 10, status: "running" },
       { type: "progress", progress: 100, status: "succeeded" },
-      { type: "succeeded", resultPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`) },
+      {
+        type: "succeeded",
+        resultPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`),
+        resultPaths: [outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.png`)],
+      },
     ]);
     // 两次轮询之间等了一个间隔
     expect(h.state.slept).toBe(2000);
@@ -256,38 +261,52 @@ describe("task lifecycle", () => {
 });
 
 describe("result file names", () => {
-  it("derives the extension from the url, falling back to png or mp4 for video", async () => {
-    const h = harness();
+  it("derives extensions for omni media and uses unified timestamp + 8-digit sequence for multi-result tasks", async () => {
+    let tick = 0;
+    const h = harness({
+      now: () => new Date(2026, 10, 24, 23, 5, 7 + tick++),
+    });
     h.scripts.query = () =>
       Promise.resolve(
         succeeded([
           { url: "https://cdn/A.JPG?sig=1" },
-          { url: "https://cdn/b.webp" },
-          { url: "https://cdn/c.unknownext" },
+          { url: "https://cdn/b.gif" },
+          { url: "https://cdn/c.mp4" },
+          { url: "https://cdn/d.mp3" },
+          { url: "https://cdn/e.unknownext" },
         ]),
       );
     const events = await h.run();
-    expect(last(events)).toEqual({ type: "succeeded", resultPath: outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.jpg`) });
-    expect(h.state.downloads.map((entry) => entry.destPath)).toEqual([
-      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.jpg`),
-      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_2.webp`),
-      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_3.png`),
-    ]);
+    const expectedPaths = [
+      outFile(`grsai_${FILE_TIME}_00000001_${SERVER_HASH}.jpg`),
+      outFile(`grsai_${FILE_TIME}_00000002_${SERVER_HASH}.gif`),
+      outFile(`grsai_${FILE_TIME}_00000003_${SERVER_HASH}.mp4`),
+      outFile(`grsai_${FILE_TIME}_00000004_${SERVER_HASH}.mp3`),
+      outFile(`grsai_${FILE_TIME}_00000005_${SERVER_HASH}.png`),
+    ];
+    expect(last(events)).toEqual({
+      type: "succeeded",
+      resultPath: expectedPaths[0],
+      resultPaths: expectedPaths,
+    });
+    // 同一任务即使下载跨秒，所有产物仍共享同一个时间戳，且按 8 位前导零序号排列
+    expect(h.state.downloads.map((entry) => entry.destPath)).toEqual(expectedPaths);
 
     const video = harness();
     video.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/v.binary?token=.mp4" }]));
     await video.run({ model: "wan-3.0" });
+    // 单文件任务不加 8 位序号
     expect(video.state.downloads[0].destPath).toBe(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}.mp4`));
   });
 
   it("avoids clashes for multi-result tasks when a target file already exists", async () => {
     const h = harness();
-    await h.fs.write(outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1.png`), new Uint8Array([9]));
+    await h.fs.write(outFile(`grsai_${FILE_TIME}_00000001_${SERVER_HASH}.png`), new Uint8Array([9]));
     h.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/a.png" }, { url: "https://cdn/b.png" }]));
     await h.run();
     expect(h.state.downloads.map((entry) => entry.destPath)).toEqual([
-      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_1_1.png`),
-      outFile(`grsai_${FILE_TIME}_${SERVER_HASH}_2.png`),
+      outFile(`grsai_${FILE_TIME}_00000001_${SERVER_HASH}_1.png`),
+      outFile(`grsai_${FILE_TIME}_00000002_${SERVER_HASH}.png`),
     ]);
   });
 
@@ -481,15 +500,18 @@ describe("failures", () => {
     expect(await h.fs.exists(outFile(`grsai_${FILE_TIME}.png`))).toBe(false);
   });
 
-  it("keeps the source project's behaviour when only the first result fails to download", async () => {
+  it("falls back to the remaining downloaded result when the first result fails to download", async () => {
     const h = harness();
     h.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/a.png" }, { url: "https://cdn/b.png" }]));
     h.scripts.download = (url) => Promise.resolve(url.endsWith("a.png") ? notSent("x") : responded(200, ""));
     const events = await h.run();
-    // 源项目只认第一个结果的文件：它没下来时任务仍算成功，只是没有可打开的文件
-    expect(last(events)).toEqual({ type: "succeeded", resultPath: null });
-    expect(h.rows.get(SERVER_ID)).toMatchObject({ status: "succeeded", previewUrl: "https://cdn/a.png" });
-    expect(h.rows.get(SERVER_ID)).not.toHaveProperty("resultPath");
+    const secondPath = outFile(`grsai_${FILE_TIME}_00000002_${SERVER_HASH}.png`);
+    expect(last(events)).toEqual({ type: "succeeded", resultPath: secondPath, resultPaths: [secondPath] });
+    expect(h.rows.get(SERVER_ID)).toMatchObject({
+      status: "succeeded",
+      resultPath: secondPath,
+      previewUrl: "https://cdn/b.png",
+    });
   });
 
   it("reports malformed result data as a processing error", async () => {

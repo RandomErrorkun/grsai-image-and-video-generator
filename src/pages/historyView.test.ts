@@ -10,11 +10,14 @@ import {
   errorPreview,
   hasDetailValue,
   hasResult,
+  isAudioResult,
   isVideoResult,
   modelLine,
   pageCount,
   pageSizeOf,
+  resultCount,
   resultFileName,
+  resultFileNames,
   statusTone,
 } from "./historyView";
 
@@ -40,6 +43,7 @@ function task(overrides: Partial<HistoryTask> = {}): HistoryTask {
     preview_url: null,
     thumbnail: null,
     result_sha256: null,
+    result_items: null,
     failure_reason: null,
     error_message: null,
     updated_at: "2026-11-25 01:22:08",
@@ -59,6 +63,16 @@ describe("isVideoResult", () => {
     expect(isVideoResult("C:\\out\\a.mp4.txt")).toBe(false);
     expect(isVideoResult("C:\\out\\noext")).toBe(false);
     expect(isVideoResult(null)).toBe(false);
+  });
+});
+
+describe("isAudioResult", () => {
+  it("按扩展名认音频，大小写不分", () => {
+    expect(isAudioResult("C:\\out\\clip.mp3")).toBe(true);
+    expect(isAudioResult("C:\\out\\sound.WAV")).toBe(true);
+    expect(isAudioResult("/tmp/a.flac")).toBe(true);
+    expect(isAudioResult("C:\\out\\a.png")).toBe(false);
+    expect(isAudioResult(null)).toBe(false);
   });
 });
 
@@ -140,6 +154,38 @@ describe("resultFileName", () => {
     expect(resultFileName(task({ status: "running", result_path: "C:\\out\\a.png", result_filename: "a.png" }))).toBeNull();
     expect(resultFileName(task({ status: "failed", result_path: "C:\\out\\a.png", result_filename: "a.png" }))).toBeNull();
     expect(resultFileName(task({ status: "violation", result_path: "C:\\out\\a.png", result_filename: "a.png" }))).toBeNull();
+  });
+
+  it("多文件任务统计数量并返回完整文件名列表", () => {
+    const multi = task({
+      status: "succeeded",
+      result_path: "C:\\out\\grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+      result_filename: "grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+      result_items: [
+        {
+          path: "C:\\out\\grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+          filename: "grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+          preview_url: "https://cdn/1.png",
+          thumbnail: null,
+          sha256: null,
+        },
+        {
+          path: "C:\\out\\grsai_2026-12-13-21-00-00_00000002_0123456789abcdef.mp4",
+          filename: "",
+          preview_url: "https://cdn/2.mp4",
+          thumbnail: null,
+          sha256: null,
+        },
+      ],
+    });
+    expect(hasResult(multi)).toBe(true);
+    expect(resultCount(multi)).toBe(2);
+    expect(resultFileNames(multi)).toEqual([
+      "grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+      "grsai_2026-12-13-21-00-00_00000002_0123456789abcdef.mp4",
+    ]);
+    expect(resultCount(task({ status: "failed", result_items: multi.result_items }))).toBe(0);
+    expect(resultFileNames(task({ status: "failed", result_items: multi.result_items }))).toEqual([]);
   });
 });
 

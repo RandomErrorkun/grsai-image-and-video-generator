@@ -24,6 +24,7 @@ const task = (model: string): HistoryTask => ({
   preview_url: null,
   thumbnail: null,
   result_sha256: null,
+  result_items: null,
   failure_reason: null,
   error_message: null,
   updated_at: "2026-11-25 01:21:29",

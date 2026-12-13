@@ -802,5 +802,9 @@
   "settings.models.save_to_input.content": "默认关闭（预览、复制、保存到输出目录与套用 3D 人偶均纯内存运行，仅发往参考图区时按需落盘）；开启后每次提取自动归档到 input/YYYY-MM-DD/",
   "generator.hint_nano_banana_3": "提示：nano-banana-3 支持 1K/2K/4K（不支持 8K），可通过提示词进行图层拆分与透明背景（仅输出 PNG）；拆分图层返回多张图片仍按单次调用计费。",
   "video.aspect.adaptive": "自适应",
-  "video.hint_happywan": "提示：happywan 支持 480p/720p/1080p 与 2-45 秒视频；最多 50 张参考图、10 段参考视频（总时长 ≤45 秒，按输出分辨率单价叠加计费）和 10 段参考音频（总时长 ≤45 秒）。首尾帧模式与参考图、音频、视频互斥。"
+  "video.hint_happywan": "提示：happywan 支持 480p/720p/1080p 与 2-45 秒视频；最多 50 张参考图、10 段参考视频（总时长 ≤45 秒，按输出分辨率单价叠加计费）和 10 段参考音频（总时长 ≤45 秒）。首尾帧模式与参考图、音频、视频互斥。",
+  "preview.prev_item": "上一个文件",
+  "preview.next_item": "下一个文件",
+  "preview.gallery_strip": "结果文件列表",
+  "history.partial_files_missing": "共 {total} 个结果文件中有 {missing} 个缺失或已变动，已打开其余可用文件。"
 }

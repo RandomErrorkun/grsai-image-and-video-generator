@@ -2,6 +2,16 @@
 
 All notable changes to **Grsai Image and Video Generator** are documented in this file.
 
+## [0.3.5] - 2026-12-13
+
+### Added
+- **Universal multi-file & mixed-media task support**: any image, video, comic, or future omni task returning multiple files (including mixed images, GIFs, SVGs, videos, and audio files `.mp3` / `.wav` / `.m4a` / `.aac` / `.flac` / `.ogg`) is now tracked end-to-end across task cards, SQLite history, preview lightbox, details dialog, and refetch.
+- **Ordered multi-file naming**: multi-file tasks capture a single unified timestamp per task and insert an 8-digit zero-padded sequence index before the task hash (`grsai_<timestamp>_00000001_<16hex>.<ext>`, `..._00000002_...`), so sorting by filename always matches the API result array order. Single-file tasks keep `grsai_<timestamp>_<16hex>.<ext>` unchanged.
+- **SQLite `result_items` column (`grsai_history.db`)**: backward-compatible JSON column storing per-file `path`, `filename`, `preview_url`, `thumbnail`, and `sha256` for multi-file tasks while preserving scalar columns for item #0 and legacy rows.
+- **Multi-file Gallery Lightbox & Audio preview**: when a task has multiple files, the built-in lightbox shows a `1 / N` header counter, left/right navigation arrows, a scrollable numbered thumbnail strip at the bottom, keyboard shortcuts (`PageUp` / `PageDown` and `Ctrl+←/→` for all media; `←/→` for static images/SVG/audio while keeping frame stepping on GIF/video), and a dedicated audio playback view.
+- **Count badges & multi-file Details grid**: both Task List cards and History list thumbnails render a circular white-background count badge when a task has multiple outputs; History Details displays a clickable multi-file thumbnail grid with per-item indices.
+- **Per-file verification & partial refetch**: clicking a multi-file history record verifies every file's existence and SHA-256, opens valid items in the gallery while notifying if any are missing/replaced, and History Refetch selectively downloads only missing or mismatched slots using deterministic 8-digit sequence filenames without overwriting intact files.
+
 ## [0.3.4] - 2026-12-13
 
 ### Added

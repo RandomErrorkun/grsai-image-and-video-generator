@@ -11,7 +11,7 @@ import { useTr } from "../hooks/useLanguage";
 import { platform } from "../platform";
 import { runAsync } from "../platform/async";
 import { MediaThumb } from "./MediaThumb";
-import { openPreview } from "../state/preview";
+import { openPreview, openPreviewGallery } from "../state/preview";
 import { MODERATION_FAILURE_REASONS, taskStatusText, type TaskCard, type TaskList as TaskListModel } from "../state/taskList";
 import "./TaskList.css";
 
@@ -71,15 +71,17 @@ function ProgressRing({ value, label }: { value: number; label: string }) {
   );
 }
 
-/** 成功后的结果按钮：图像任务显示缩略图，视频任务显示图标；点一下用系统程序打开，右键可以重新生成。 */
+/** 成功后的结果按钮：图像/动图/视频/音频统一渲染缩略图；多文件时右下角带白底小圈角标，点击打开多文件画廊灯箱。 */
 function ResultButton({ card, onRegenerate }: { card: TaskCard; onRegenerate: () => void }) {
   // Tauri 里本地文件要先放行才读得到，放行之后再画缩略图
   const [ready, setReady] = useState(!platform.isTauri);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const path = card.resultPath;
+  const paths = card.resultPaths.length > 0 ? card.resultPaths : card.resultPath ? [card.resultPath] : [];
+  const path = paths[0] ?? null;
+  const pathsKey = paths.join("\n");
 
   useEffect(() => {
-    if (!platform.isTauri || !path) {
+    if (!platform.isTauri || paths.length === 0) {
       setReady(true);
       return;
     }
@@ -87,11 +89,11 @@ function ResultButton({ card, onRegenerate }: { card: TaskCard; onRegenerate: ()
     const settle = () => {
       if (!cancelled) setReady(true);
     };
-    runAsync(platform.media.allow([path]).then(settle, settle));
+    runAsync(platform.media.allow(paths).then(settle, settle));
     return () => {
       cancelled = true;
     };
-  }, [path]);
+  }, [pathsKey]);
 
   // 点到别处或者按 Esc 就收起右键菜单
   useEffect(() => {
@@ -106,7 +108,11 @@ function ResultButton({ card, onRegenerate }: { card: TaskCard; onRegenerate: ()
   }, [menu]);
 
   const openResult = () => {
-    if (path) openPreview(path);
+    if (paths.length > 1) {
+      openPreviewGallery(paths, 0);
+    } else if (path) {
+      openPreview(path);
+    }
   };
   const openMenu = (event: ReactMouseEvent) => {
     event.preventDefault();
@@ -119,6 +125,7 @@ function ResultButton({ card, onRegenerate }: { card: TaskCard; onRegenerate: ()
         type="button"
         className="task-card__result"
         aria-label={card.mediaType === "video" ? "Play video" : "Open result"}
+        title={paths.length > 1 ? `${paths.length} files` : undefined}
         onClick={openResult}
         onContextMenu={openMenu}
       >
@@ -128,6 +135,11 @@ function ResultButton({ card, onRegenerate }: { card: TaskCard; onRegenerate: ()
             className="task-card__thumbnail"
             alt={card.mediaType === "video" ? "Play video" : "Open result"}
           />
+        ) : null}
+        {paths.length > 1 ? (
+          <span className="task-card__count-badge" aria-hidden="true">
+            {paths.length}
+          </span>
         ) : null}
       </button>
       {menu ? (

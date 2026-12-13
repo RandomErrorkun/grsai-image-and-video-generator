@@ -750,4 +750,71 @@ describe("history refetch & multi-restart resume", () => {
     expect(updatedB?.result_filename).toBe(`${deterministicResultStem(rowB.created_at, idB)}.png`);
     expect(updatedB?.result_sha256).toBe(shaB);
   });
+
+  it("refetches missing files of a multi-result mixed-media task without redownloading intact items", async () => {
+    const env = await setup("multi-refetch.db");
+    await env.fs.makeDirs(OUTPUT);
+    const { refetcher } = env.makeSession();
+
+    const taskId = "16-multi-layer-task-001";
+    const row = await env.history.addTask({
+      id: taskId,
+      prompt: "split animal layers with transparent png + clip",
+      model: "nano-banana-3",
+      aspectRatio: "1:1",
+      imageSize: "2K",
+    });
+
+    const p1 = `${OUTPUT}\\${deterministicResultStem(row.created_at, taskId, 0)}.png`;
+    const p2 = `${OUTPUT}\\${deterministicResultStem(row.created_at, taskId, 1)}.gif`;
+    const p3 = `${OUTPUT}\\${deterministicResultStem(row.created_at, taskId, 2)}.mp4`;
+    const bytes1 = new Uint8Array([1, 2, 3, 4]);
+    const bytes2 = new Uint8Array([5, 6, 7, 8, 9]);
+    const bytes3 = new Uint8Array([10, 11, 12, 13, 14, 15]);
+    await env.fs.write(p1, bytes1);
+    const sha1 = await env.fs.sha256(p1);
+    await env.fs.write(p2, bytes2);
+    const sha2 = await env.fs.sha256(p2);
+    await env.fs.remove(p2); // 模拟用户误删第 2 张，且第 3 张从未落盘
+
+    await env.history.updateTask(taskId, "succeeded", {
+      resultPath: p1,
+      resultSha256: sha1,
+      resultItems: [
+        { path: p1, filename: `${deterministicResultStem(row.created_at, taskId, 0)}.png`, preview_url: "https://cdn/1.png", thumbnail: null, sha256: sha1 },
+        { path: p2, filename: `${deterministicResultStem(row.created_at, taskId, 1)}.gif`, preview_url: "https://cdn/2.gif", thumbnail: null, sha256: sha2 },
+      ],
+    });
+
+    const downloadedUrls: string[] = [];
+    env.setQuery(async () =>
+      responded(200, {
+        id: taskId,
+        status: "succeeded",
+        progress: 100,
+        results: [
+          { url: "https://cdn/1.png", sha256: sha1 },
+          { url: "https://cdn/2.gif" },
+          { url: "https://cdn/3.mp4" },
+        ],
+      }),
+    );
+    env.setDownload(async (url, dest) => {
+      downloadedUrls.push(url);
+      const data = url.endsWith("2.gif") ? bytes2 : url.endsWith("3.mp4") ? bytes3 : bytes1;
+      await env.fs.write(dest, data);
+      return responded(200, "");
+    });
+
+    const outcome = await refetcher.refetchTask((await env.history.getTask(taskId))!);
+    expect(outcome).toEqual({ kind: "updated_succeeded", resultPath: p1, downloaded: true });
+    // 第 1 张 SHA-256 一致未重下，仅补下缺失的第 2、3 张
+    expect(downloadedUrls).toEqual(["https://cdn/2.gif", "https://cdn/3.mp4"]);
+    expect(await env.fs.read(p1)).toEqual(bytes1);
+    expect(await env.fs.read(p2)).toEqual(bytes2);
+    expect(await env.fs.read(p3)).toEqual(bytes3);
+
+    const updated = await env.history.getTask(taskId);
+    expect(updated?.result_items?.map((item) => item.path)).toEqual([p1, p2, p3]);
+  });
 });

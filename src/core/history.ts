@@ -27,6 +27,15 @@ export interface HistoryFiles {
   replaceWithBackup(target: string, backup: string): Promise<void>;
 }
 
+/** 单条结果文件元数据（用于多文件任务存储在 history_tasks.result_items JSON 列）。 */
+export interface HistoryResultItem {
+  path: string;
+  filename: string;
+  preview_url: string | null;
+  thumbnail: string | null;
+  sha256: string | null;
+}
+
 export interface HistoryTask {
   id: string;
   prompt: string;
@@ -53,9 +62,48 @@ export interface HistoryTask {
   thumbnail: string | null;
   /** 结果文件落盘时计算的 SHA-256（小写 64 位十六进制），点击打开前用于校验文件未被替换。 */
   result_sha256: string | null;
+  /** 多文件任务的全量结果列表（单文件或旧记录为 null，通过 resultItemsOf 统一读取）。 */
+  result_items: HistoryResultItem[] | null;
   failure_reason: string | null;
   error_message: string | null;
   updated_at: string;
+}
+
+/**
+ * 统一读取某条历史记录的全部结果文件列表：
+ * - 多文件任务返回按数组顺序排列的 result_items；
+ * - 单文件或旧库记录回退为由标量列组成的单元素数组；
+ * - 无结果返回空数组。
+ */
+export function resultItemsOf(
+  task: Pick<
+    HistoryTask,
+    "result_items" | "result_path" | "result_filename" | "preview_url" | "thumbnail" | "result_sha256"
+  >,
+): HistoryResultItem[] {
+  if (Array.isArray(task.result_items) && task.result_items.length > 0) {
+    return task.result_items
+      .filter((item): item is HistoryResultItem => Boolean(item && typeof item.path === "string" && item.path))
+      .map((item) => ({
+        path: item.path,
+        filename: item.filename || extractFileName(item.path) || "",
+        preview_url: item.preview_url ?? null,
+        thumbnail: item.thumbnail ?? null,
+        sha256: item.sha256 ?? null,
+      }));
+  }
+  if (task.result_path) {
+    return [
+      {
+        path: task.result_path,
+        filename: task.result_filename || extractFileName(task.result_path) || "",
+        preview_url: task.preview_url ?? null,
+        thumbnail: task.thumbnail ?? null,
+        sha256: task.result_sha256 ?? null,
+      },
+    ];
+  }
+  return [];
 }
 
 export interface NewTaskInput {
@@ -80,6 +128,7 @@ export interface TaskUpdate {
   previewUrl?: string | null;
   thumbnail?: string | null;
   resultSha256?: string | null;
+  resultItems?: readonly HistoryResultItem[] | null;
   failureReason?: string | null;
   errorMessage?: string | null;
   /** 为真时显式清空 failure_reason 和 error_message（如失败任务经再获取恢复为成功时）。 */
@@ -143,11 +192,15 @@ export interface HistoryStoreDeps {
   now?: () => Date;
 }
 
-type StoredTask = Omit<HistoryTask, "ref_images" | "ref_audios" | "ref_videos" | "ref_video_options"> & {
+type StoredTask = Omit<
+  HistoryTask,
+  "ref_images" | "ref_audios" | "ref_videos" | "ref_video_options" | "result_items"
+> & {
   ref_images: string | null;
   ref_audios: string | null;
   ref_videos: string | null;
   ref_video_options: string | null;
+  result_items: string | null;
 };
 
 const CREATE_TABLE = `CREATE TABLE IF NOT EXISTS history_tasks (
@@ -171,6 +224,7 @@ const CREATE_TABLE = `CREATE TABLE IF NOT EXISTS history_tasks (
     preview_url TEXT,
     thumbnail TEXT,
     result_sha256 TEXT,
+    result_items TEXT,
     failure_reason TEXT,
     error_message TEXT,
     updated_at TEXT NOT NULL
@@ -188,6 +242,7 @@ const OPTIONAL_COLUMNS: ReadonlyArray<readonly [name: string, declaration: strin
   ["result_filename", "TEXT"],
   ["thumbnail", "TEXT"],
   ["result_sha256", "TEXT"],
+  ["result_items", "TEXT"],
 ];
 
 const CREATE_INDEX =
@@ -219,9 +274,9 @@ const INSERT_USAGE_IGNORE = `INSERT OR IGNORE INTO usage_events (
 const INSERT_TASK = `INSERT OR REPLACE INTO history_tasks (
     id, prompt, model, aspect_ratio, image_size, ref_images,
     duration, seed, ref_audios, first_frame, last_frame, ref_videos, ref_video_options,
-    status, created_at, result_path, result_filename, preview_url, thumbnail, result_sha256,
+    status, created_at, result_path, result_filename, preview_url, thumbnail, result_sha256, result_items,
     failure_reason, error_message, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 const ORDER_BY = "ORDER BY created_at DESC, id DESC";
 
@@ -241,12 +296,35 @@ function deserializeJson(value: unknown): unknown {
   }
 }
 
+function parseResultItems(raw: unknown): HistoryResultItem[] | null {
+  const parsed = deserializeJson(raw);
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const items: HistoryResultItem[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    if (typeof record.path !== "string" || !record.path) continue;
+    items.push({
+      path: record.path,
+      filename:
+        typeof record.filename === "string" && record.filename
+          ? record.filename
+          : (extractFileName(record.path) ?? ""),
+      preview_url: optionalText(record.preview_url),
+      thumbnail: optionalText(record.thumbnail),
+      sha256: optionalText(record.sha256),
+    });
+  }
+  return items.length > 0 ? items : null;
+}
+
 function toTask(row: StoredTask): HistoryTask {
   const resultFilename =
     row.status === "succeeded" ? (optionalText(row.result_filename) ?? extractFileName(row.result_path)) : null;
   return {
     ...row,
     result_filename: resultFilename,
+    result_items: parseResultItems(row.result_items),
     ref_images: deserializeJson(row.ref_images) as HistoryTask["ref_images"],
     ref_audios: deserializeJson(row.ref_audios) as string[] | null,
     ref_videos: deserializeJson(row.ref_videos) as string[] | null,
@@ -353,6 +431,7 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
           optionalText(record.preview_url),
           optionalText(record.thumbnail),
           optionalText(record.result_sha256),
+          null,
           optionalText(record.failure_reason),
           optionalText(record.error_message),
           timestamp(),
@@ -399,6 +478,7 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
         null,
         null,
         null,
+        null,
         createdAt,
       ]);
       return {
@@ -422,6 +502,7 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
         preview_url: null,
         thumbnail: null,
         result_sha256: null,
+        result_items: null,
         failure_reason: null,
         error_message: null,
         updated_at: createdAt,
@@ -456,6 +537,10 @@ export function createHistoryStore(deps: HistoryStoreDeps): HistoryStore {
           fields.push(`${column} = ?`);
           params.push(value);
         }
+      }
+      if (update.resultItems !== undefined) {
+        fields.push("result_items = ?");
+        params.push(update.resultItems && update.resultItems.length > 0 ? serializeJson(update.resultItems) : null);
       }
       if (update.clearFailure) {
         fields.push("failure_reason = ?", "error_message = ?");

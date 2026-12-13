@@ -27,11 +27,12 @@ import {
   Delete20Regular,
   Dismiss20Regular,
   Folder20Regular,
+  MusicNote220Regular,
   SelectAllOn20Regular,
   Video20Regular,
 } from "@fluentui/react-icons";
 import { DEFAULT_CONFIG } from "../core/config";
-import type { HistoryTask } from "../core/history";
+import { resultItemsOf, type HistoryResultItem, type HistoryTask } from "../core/history";
 import { pyStr } from "../core/py";
 import { notice } from "../components/Notice";
 import { useConfigValue } from "../hooks/useConfigValue";
@@ -40,11 +41,11 @@ import { platform } from "../platform";
 import { MediaThumb } from "../components/MediaThumb";
 import { runAsync } from "../platform/async";
 import { historyRefetcher, type RefetchOutcome } from "../state/historyRefetch";
-import { openPreview } from "../state/preview";
+import { openPreview, openPreviewGallery } from "../state/preview";
 import { requestRestore } from "../state/restore";
 import { backfillUsageLedger, openHistory, subscribeHistoryChanged } from "../state/services";
 import { comicTasks, generatorTasks, isTaskIdActive, videoTasks } from "../state/taskLists";
-import { computeResultArtifacts, verifyHistoryResultFile } from "../state/thumbnail";
+import { computeResultArtifacts, verifyHistoryResultFile, verifyHistoryResultItems } from "../state/thumbnail";
 import {
   CLEAR_ACTIONS,
   CLEAR_ORDER,
@@ -54,11 +55,14 @@ import {
   errorPreview,
   hasDetailValue,
   hasResult,
+  isAudioResult,
   isVideoResult,
   modelLine,
   pageCount,
   pageSizeOf,
+  resultCount,
   resultFileName,
+  resultFileNames,
   statusTone,
   type ClearKind,
   type StatusTone,
@@ -79,9 +83,16 @@ function DetailRow({ label, children, tone }: { label: string; children: ReactNo
   );
 }
 
-function DetailsContent({ task }: { task: HistoryTask }) {
+function DetailsContent({
+  task,
+  onOpenItem,
+}: {
+  task: HistoryTask;
+  onOpenItem(task: HistoryTask, index: number): void;
+}) {
   const error = errorPreview(task.error_message);
   const fileName = resultFileName(task);
+  const items = task.status === "succeeded" ? resultItemsOf(task) : [];
   return (
     <>
       <section className="history-details__section">
@@ -106,11 +117,44 @@ function DetailsContent({ task }: { task: HistoryTask }) {
         <DetailRow label="Task ID:">
           <span className="history-details__mono">{task.id}</span>
         </DetailRow>
-        <DetailRow label="Result File:">
-          <span className="history-details__mono" title={fileName && task.result_path ? task.result_path : undefined}>
-            {fileName ?? "Null"}
-          </span>
-        </DetailRow>
+        {items.length > 1 ? (
+          <>
+            <DetailRow label={`Result Files (${items.length}):`}>
+              <span className="history-details__mono">{`${items.length} files`}</span>
+            </DetailRow>
+            <div className="history-details__results">
+              {items.map((item, idx) => (
+                <button
+                  key={`${item.path}#${idx}`}
+                  type="button"
+                  className="history-details__result-card"
+                  title={item.path}
+                  onClick={() => onOpenItem(task, idx)}
+                >
+                  <span className="history-details__result-thumb">
+                    {item.thumbnail ? (
+                      <img src={item.thumbnail} alt="" className="history-details__result-img" />
+                    ) : isAudioResult(item.path) ? (
+                      <MusicNote220Regular className="history-details__result-icon" />
+                    ) : isVideoResult(item.path) ? (
+                      <Video20Regular className="history-details__result-icon" />
+                    ) : (
+                      <MediaThumb path={item.path} className="history-details__result-img" />
+                    )}
+                    <span className="history-details__result-idx">{idx + 1}</span>
+                  </span>
+                  <span className="history-details__result-name">{item.filename}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <DetailRow label="Result File:">
+            <span className="history-details__mono" title={fileName && task.result_path ? task.result_path : undefined}>
+              {fileName ?? "Null"}
+            </span>
+          </DetailRow>
+        )}
       </section>
       {/* 与源项目一致：只有失败任务列出错误信息，违规任务不列 */}
       {task.status === "failed" ? (
@@ -139,22 +183,55 @@ function DetailsContent({ task }: { task: HistoryTask }) {
 /** 正在为老历史记录补齐缩略图/SHA-256 的任务集合，防止重复计算。 */
 const backfillingIds = new Set<string>();
 
-/** 后台为尚无缓存缩略图或 SHA-256 的历史成功记录补齐并写入 SQLite；不打扰界面交互。 */
+/** 后台为尚无缓存缩略图或 SHA-256 的历史成功记录补齐并写入 SQLite（兼容单文件与多文件）；不打扰界面交互。 */
 async function backfillArtifacts(task: HistoryTask): Promise<void> {
-  if (task.status !== "succeeded" || !task.result_path) return;
-  if (task.thumbnail && task.result_sha256) return;
+  if (task.status !== "succeeded") return;
+  const items = resultItemsOf(task);
+  if (items.length === 0) return;
+  if (items.length === 1 && task.thumbnail && task.result_sha256) return;
+  if (items.length > 1 && items.every((item) => Boolean(item.sha256) && (Boolean(item.thumbnail) || isAudioResult(item.path)))) {
+    return;
+  }
   if (backfillingIds.has(task.id)) return;
   backfillingIds.add(task.id);
   try {
-    const check = await verifyHistoryResultFile(task);
-    if (!check.ok) return;
-    const artifacts = await computeResultArtifacts(check.path);
-    const patch: { thumbnail?: string; resultSha256?: string } = {};
-    if (!task.thumbnail && artifacts.thumbnail) patch.thumbnail = artifacts.thumbnail;
-    if (!task.result_sha256 && artifacts.resultSha256) patch.resultSha256 = artifacts.resultSha256;
-    if (patch.thumbnail || patch.resultSha256) {
+    if (items.length === 1) {
+      const check = await verifyHistoryResultFile(task);
+      if (!check.ok) return;
+      const artifacts = await computeResultArtifacts(check.path);
+      const patch: { thumbnail?: string; resultSha256?: string } = {};
+      if (!task.thumbnail && artifacts.thumbnail) patch.thumbnail = artifacts.thumbnail;
+      if (!task.result_sha256 && artifacts.resultSha256) patch.resultSha256 = artifacts.resultSha256;
+      if (patch.thumbnail || patch.resultSha256) {
+        const history = await openHistory();
+        await history.updateTask(task.id, task.status, patch);
+      }
+      return;
+    }
+
+    const checks = await verifyHistoryResultItems(task);
+    let changed = false;
+    const nextItems: HistoryResultItem[] = [];
+    for (const entry of checks) {
+      const current = entry.item;
+      if (!entry.outcome.ok || (current.sha256 && (current.thumbnail || isAudioResult(current.path)))) {
+        nextItems.push(current);
+        continue;
+      }
+      const artifacts = await computeResultArtifacts(entry.outcome.path);
+      const nextThumb = current.thumbnail ?? artifacts.thumbnail ?? null;
+      const nextSha = current.sha256 ?? artifacts.resultSha256 ?? null;
+      if (nextThumb !== current.thumbnail || nextSha !== current.sha256) changed = true;
+      nextItems.push({ ...current, thumbnail: nextThumb, sha256: nextSha });
+    }
+    if (changed) {
+      const first = nextItems[0];
       const history = await openHistory();
-      await history.updateTask(task.id, task.status, patch);
+      await history.updateTask(task.id, task.status, {
+        ...(first?.thumbnail ? { thumbnail: first.thumbnail } : {}),
+        ...(first?.sha256 ? { resultSha256: first.sha256 } : {}),
+        resultItems: nextItems,
+      });
     }
   } catch {
     // 静默兜底
@@ -177,9 +254,12 @@ interface ThumbnailProps {
 function Thumbnail({ task, onOpenResult }: ThumbnailProps) {
   const t = useTr();
   const host = useRef<HTMLDivElement>(null);
-  const path = task.result_path;
+  const items = resultItemsOf(task);
+  const count = task.status === "succeeded" ? items.length : 0;
+  const path = items[0]?.path ?? task.result_path;
   const video = isVideoResult(path);
-  const cachedThumb = task.thumbnail;
+  const audio = isAudioResult(path);
+  const cachedThumb = items[0]?.thumbnail ?? task.thumbnail;
   // checking 期间先照常显示占位，查完文件不在才换成「无图片」
   const [presence, setPresence] = useState<"checking" | "present" | "missing">(cachedThumb ? "present" : "checking");
   const [near, setNear] = useState(false);
@@ -244,6 +324,8 @@ function Thumbnail({ task, onOpenResult }: ThumbnailProps) {
   let content: ReactNode;
   if (cachedThumb && !broken) {
     content = <img src={cachedThumb} alt="" className="history-item__image" onError={() => setBroken(true)} />;
+  } else if (audio && presence !== "missing") {
+    content = <MusicNote220Regular className="history-item__video" />;
   } else if (presence === "missing" || !path) {
     content = noImage;
   } else if (presence === "present" && near && allowed) {
@@ -263,6 +345,11 @@ function Thumbnail({ task, onOpenResult }: ThumbnailProps) {
   return (
     <div ref={host} className="history-item__thumb">
       {content}
+      {count > 1 ? (
+        <span className="history-item__count-badge" aria-hidden="true">
+          {count}
+        </span>
+      ) : null}
       {clickable ? (
         video ? (
           <Tooltip content={t("history.play_video")} relationship="label">
@@ -313,8 +400,19 @@ function HistoryItem({
   onShowDetails,
 }: HistoryItemProps) {
   const t = useTr();
-  const path = task.result_path;
+  const items = resultItemsOf(task);
+  const path = items[0]?.path ?? task.result_path;
   const fileName = resultFileName(task);
+  const fileCount = resultCount(task);
+  const allNames = resultFileNames(task);
+  const displayFileName =
+    fileName && fileCount > 1 ? `${fileName} (+${fileCount - 1})` : (fileName ?? "Null");
+  const fileTitle =
+    fileCount > 1 && items.length > 0
+      ? items.map((item, idx) => `${idx + 1}. ${item.path}`).join("\n")
+      : fileName
+        ? (path ?? fileName)
+        : allNames[0] ?? "Null";
   const result = hasResult(task);
   const showThumb = Boolean(task.thumbnail) || result;
   const tone = statusTone(task.status);
@@ -355,8 +453,8 @@ function HistoryItem({
         <span className="history-item__line history-item__meta">
           <span className="history-item__time">{task.created_at}</span>
           <span className="history-item__sep" aria-hidden="true">·</span>
-          <span className="history-item__filename" title={fileName ? (path ?? fileName) : "Null"}>
-            {fileName ?? "Null"}
+          <span className="history-item__filename" title={fileTitle}>
+            {displayFileName}
           </span>
         </span>
       </div>
@@ -645,25 +743,60 @@ export default function HistoryPage() {
     }
   };
 
-  const openVerifiedResult = async (task: HistoryTask) => {
+  const openVerifiedResult = async (task: HistoryTask, startIndex = 0) => {
     const fresh = (await openHistory().then((history) => history.getTask(task.id))) ?? task;
-    const check = await verifyHistoryResultFile(fresh);
-    if (!check.ok) {
-      notice("warning", t("common.warning"), t(check.reason === "mismatch" ? "history.file_mismatch" : "history.file_missing"));
+    const checks = await verifyHistoryResultItems(fresh);
+    if (checks.length <= 1) {
+      const check = checks[0]?.outcome ?? (await verifyHistoryResultFile(fresh));
+      if (!check.ok) {
+        notice("warning", t("common.warning"), t(check.reason === "mismatch" ? "history.file_mismatch" : "history.file_missing"));
+        return;
+      }
+      openPreview(check.path);
+      if (check.needsBackfill) runAsync(backfillArtifacts(fresh));
       return;
     }
-    openPreview(check.path);
-    if (check.needsBackfill) runAsync(backfillArtifacts(fresh));
+
+    const valid = checks.filter((entry) => entry.outcome.ok);
+    const invalid = checks.filter((entry) => !entry.outcome.ok);
+    if (valid.length === 0) {
+      const hasMismatch = invalid.some((entry) => !entry.outcome.ok && entry.outcome.reason === "mismatch");
+      notice("warning", t("common.warning"), t(hasMismatch ? "history.file_mismatch" : "history.file_missing"));
+      return;
+    }
+
+    const clickedCheck = checks[startIndex];
+    if (clickedCheck && !clickedCheck.outcome.ok) {
+      notice(
+        "warning",
+        t("common.warning"),
+        t(clickedCheck.outcome.reason === "mismatch" ? "history.file_mismatch" : "history.file_missing"),
+      );
+    } else if (invalid.length > 0) {
+      notice("info", t("common.note"), t("history.partial_files_missing", { missing: invalid.length, total: checks.length }));
+    }
+
+    const validPaths = valid.map((entry) => (entry.outcome.ok ? entry.outcome.path : entry.item.path));
+    const mappedIndex = Math.max(
+      0,
+      valid.findIndex((entry) => entry.index === startIndex),
+    );
+    openPreviewGallery(validPaths, mappedIndex);
+    if (valid.some((entry) => entry.outcome.ok && entry.outcome.needsBackfill)) {
+      runAsync(backfillArtifacts(fresh));
+    }
   };
 
   const openVerifiedFolder = async (task: HistoryTask) => {
     const fresh = (await openHistory().then((history) => history.getTask(task.id))) ?? task;
-    const check = await verifyHistoryResultFile(fresh);
-    if (!check.ok) {
-      notice("warning", t("common.warning"), t(check.reason === "mismatch" ? "history.file_mismatch" : "history.file_missing"));
+    const checks = await verifyHistoryResultItems(fresh);
+    const firstValid = checks.find((entry) => entry.outcome.ok);
+    if (!firstValid || !firstValid.outcome.ok) {
+      const hasMismatch = checks.some((entry) => !entry.outcome.ok && entry.outcome.reason === "mismatch");
+      notice("warning", t("common.warning"), t(hasMismatch ? "history.file_mismatch" : "history.file_missing"));
       return;
     }
-    await platform.opener.openPath(platform.paths.dirname(check.path));
+    await platform.opener.openPath(platform.paths.dirname(firstValid.outcome.path));
   };
 
   const refetchOne = async (task: HistoryTask) => {
@@ -971,7 +1104,14 @@ export default function HistoryPage() {
           <DialogTitle>{t("history.task_details")}</DialogTitle>
           {/* DialogBody 是正文和媒体的两栏网格，内容要放进 DialogContent 才占满整行 */}
           <DialogBody>
-            <DialogContent className="history-details">{detailsTask ? <DetailsContent task={detailsTask} /> : null}</DialogContent>
+            <DialogContent className="history-details">
+              {detailsTask ? (
+                <DetailsContent
+                  task={detailsTask}
+                  onOpenItem={(task, idx) => runAsync(openVerifiedResult(task, idx))}
+                />
+              ) : null}
+            </DialogContent>
           </DialogBody>
           <DialogActions fluid>
             <Button

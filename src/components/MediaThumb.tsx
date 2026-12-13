@@ -6,7 +6,7 @@
  * 调用方负责先放行路径（platform.media.allow）。
  */
 import { useEffect, useRef, useState } from "react";
-import { Image20Regular, Video20Regular } from "@fluentui/react-icons";
+import { Image20Regular, MusicNote220Regular, Video20Regular } from "@fluentui/react-icons";
 import { platform } from "../platform";
 import "./MediaThumb.css";
 
@@ -18,7 +18,8 @@ interface MediaThumbProps {
   onBroken?: () => void;
 }
 
-const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov", "m4v", "mkv"]);
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "mov", "m4v", "mkv", "avi"]);
+const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg"]);
 
 /** 画布最长边压到这个尺寸以内，省得大图占内存。 */
 const MAX_CANVAS_EDGE = 256;
@@ -33,6 +34,10 @@ export function isVideoFile(path: string): boolean {
   return VIDEO_EXTENSIONS.has(extensionOf(path));
 }
 
+export function isAudioFile(path: string): boolean {
+  return AUDIO_EXTENSIONS.has(extensionOf(path));
+}
+
 export function MediaThumb({ path, className, alt = "", onBroken }: MediaThumbProps) {
   const [broken, setBroken] = useState(false);
   const url = platform.media.url(path);
@@ -42,6 +47,14 @@ export function MediaThumb({ path, className, alt = "", onBroken }: MediaThumbPr
     setBroken(false);
   }, [path]);
 
+  if (isAudioFile(path)) {
+    return (
+      <MusicNote220Regular
+        className={className ? `media-thumb-fallback ${className}` : "media-thumb-fallback"}
+        aria-label={alt}
+      />
+    );
+  }
   if (broken) {
     return isVideoFile(path) ? (
       <Video20Regular className={className ? `media-thumb-fallback ${className}` : "media-thumb-fallback"} aria-label={alt} />

@@ -14,11 +14,13 @@
  *   3. 远端已过期（无论本地文件存在或缺失）：不做任何修改。
  */
 import type { HttpOutcome } from "../core/api";
-import { inspectResultFileTaskHash } from "../core/hash";
-import type { HistoryTask, TaskUpdate } from "../core/history";
+import { extractFileName, inspectResultFileTaskHash } from "../core/hash";
+import { resultItemsOf, type HistoryResultItem, type HistoryTask, type TaskUpdate } from "../core/history";
+import { VIDEO_MODEL_SET } from "../core/modelCatalog";
 import { pyStr } from "../core/py";
 import {
   deterministicResultStem,
+  extensionForUrl,
   type DownloadResultsOutcome,
   type TaskProbeResult,
   type TaskSpec,
@@ -99,28 +101,40 @@ export const DEFAULT_PAGE_REFETCH_CONCURRENCY = 3;
 
 const HEX_SHA256 = /^[0-9a-f]{64}$/i;
 
-function extractFirstResultInfo(data: Record<string, unknown>): {
-  url: string | null;
+interface RemoteResultInfo {
+  url: string;
   remoteSha256: string | null;
-} {
+}
+
+function extractAllResultInfos(data: Record<string, unknown>): RemoteResultInfo[] {
   const results = data.results;
-  if (!Array.isArray(results) || results.length === 0) return { url: null, remoteSha256: null };
-  const first = results[0];
-  if (typeof first !== "object" || first === null || Array.isArray(first)) {
-    return { url: null, remoteSha256: null };
-  }
-  const entry = first as Record<string, unknown>;
-  const rawUrl = entry.url;
-  const url = rawUrl ? (typeof rawUrl === "string" ? rawUrl : pyStr(rawUrl)) : null;
-  let remoteSha256: string | null = null;
-  for (const key of ["sha256", "file_sha256", "checksum", "hash"]) {
-    const val = entry[key];
-    if (typeof val === "string" && HEX_SHA256.test(val.trim())) {
-      remoteSha256 = val.trim().toLowerCase();
-      break;
+  if (!Array.isArray(results) || results.length === 0) return [];
+  const items: RemoteResultInfo[] = [];
+  for (const raw of results) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    const rawUrl = entry.url;
+    const url = rawUrl ? (typeof rawUrl === "string" ? rawUrl : pyStr(rawUrl)) : null;
+    if (!url) continue;
+    let remoteSha256: string | null = null;
+    for (const key of ["sha256", "file_sha256", "checksum", "hash"]) {
+      const val = entry[key];
+      if (typeof val === "string" && HEX_SHA256.test(val.trim())) {
+        remoteSha256 = val.trim().toLowerCase();
+        break;
+      }
     }
+    items.push({ url, remoteSha256 });
   }
-  return { url, remoteSha256 };
+  return items;
+}
+
+function extractDirAndSep(filePath: string): { dir: string; sep: string } | null {
+  const winSep = filePath.lastIndexOf("\\");
+  const posixSep = filePath.lastIndexOf("/");
+  const sepIdx = Math.max(winSep, posixSep);
+  if (sepIdx <= 0) return null;
+  return { dir: filePath.slice(0, sepIdx), sep: winSep >= posixSep ? "\\" : "/" };
 }
 
 function buildResumeSpec(task: HistoryTask, hasLocalFile: boolean): TaskSpec {
@@ -231,10 +245,18 @@ export function createHistoryRefetcher(deps: HistoryRefetchDeps): HistoryRefetch
         break;
     }
 
-    const { url: remoteUrl, remoteSha256: apiSha256 } = extractFirstResultInfo(probe.data);
-    if (!remoteUrl) {
+    const remoteItems = extractAllResultInfos(probe.data);
+    if (remoteItems.length === 0) {
       return { kind: "download_failed", message: "No result URL in remote response" };
     }
+
+    const existingItems = resultItemsOf(fresh);
+    // 多文件任务（远端返回多条或本地记录已是多文件）：逐项校验与补缺，保持顺序与 8 位前导零命名
+    if (remoteItems.length > 1 || existingItems.length > 1) {
+      return refetchMultiSucceededTask(fresh, existingItems, remoteItems, probe.data);
+    }
+
+    const { url: remoteUrl, remoteSha256: apiSha256 } = remoteItems[0];
 
     const filenameMismatch = localPath ? inspectResultFileTaskHash(localPath, fresh.id) === "mismatch" : false;
 
@@ -340,6 +362,189 @@ export function createHistoryRefetcher(deps: HistoryRefetchDeps): HistoryRefetch
     }
   }
 
+  /** 多文件 Succeeded 记录的逐项核对、补缺下载与 SHA-256 / 体积比对。 */
+  async function refetchMultiSucceededTask(
+    fresh: HistoryTask,
+    existingItems: readonly HistoryResultItem[],
+    remoteItems: readonly RemoteResultInfo[],
+    probeData: Record<string, unknown>,
+  ): Promise<RefetchOutcome> {
+    const firstExistingPath = existingItems.find((item) => Boolean(item.path))?.path ?? fresh.result_path;
+    const baseLocation = firstExistingPath ? extractDirAndSep(firstExistingPath) : null;
+    if (!baseLocation) {
+      const dl = await deps.downloadResults(buildResumeSpec(fresh, false), fresh.id, probeData);
+      deps.onChanged();
+      if (!dl.ok) return { kind: "download_failed", message: dl.reason };
+      return { kind: "updated_succeeded", resultPath: dl.resultPath, downloaded: !dl.reused };
+    }
+
+    const isMultiRemote = remoteItems.length > 1;
+    const defaultExt = VIDEO_MODEL_SET.has(fresh.model) ? "mp4" : "png";
+    const nextItems: HistoryResultItem[] = [];
+    let downloadedCount = 0;
+    let replacedCount = 0;
+    let keptLargerCount = 0;
+    let metadataChanged = false;
+    let lastError: string | null = null;
+
+    for (let index = 0; index < remoteItems.length; index += 1) {
+      const remote = remoteItems[index];
+      const existing = existingItems[index];
+      const ext = extensionForUrl(remote.url, defaultExt);
+      const detStem = deterministicResultStem(fresh.created_at, fresh.id, isMultiRemote ? index : undefined);
+      const detPath = `${baseLocation.dir}${baseLocation.sep}${detStem}.${ext}`;
+
+      const existsLocally = existing ? await localFileExists(existing.path) : false;
+      const filenameMismatch = existing ? inspectResultFileTaskHash(existing.path, fresh.id) === "mismatch" : false;
+
+      if (!existsLocally || !existing) {
+        const targetPath = existing && !filenameMismatch ? existing.path : detPath;
+        const dl = await deps.downloadFile(remote.url, targetPath);
+        if (!isDownloadOk(dl)) {
+          lastError = downloadErrorText(dl);
+          if (existing) nextItems.push(existing);
+          continue;
+        }
+        const artifacts = await collectArtifacts(targetPath);
+        nextItems.push({
+          path: targetPath,
+          filename: extractFileName(targetPath) ?? "",
+          preview_url: remote.url,
+          thumbnail: artifacts.thumbnail ?? null,
+          sha256: artifacts.resultSha256 ?? null,
+        });
+        downloadedCount += 1;
+        continue;
+      }
+
+      const diskSha256 = await deps.sha256(existing.path).catch(() => null);
+      const occupiedByForeignFile =
+        filenameMismatch ||
+        (Boolean(existing.sha256) &&
+          Boolean(diskSha256) &&
+          diskSha256!.toLowerCase() !== existing.sha256!.toLowerCase());
+
+      if (occupiedByForeignFile) {
+        const dl = await deps.downloadFile(remote.url, detPath);
+        if (!isDownloadOk(dl)) {
+          lastError = downloadErrorText(dl);
+          nextItems.push(existing);
+          continue;
+        }
+        const artifacts = await collectArtifacts(detPath);
+        nextItems.push({
+          path: detPath,
+          filename: extractFileName(detPath) ?? "",
+          preview_url: remote.url,
+          thumbnail: artifacts.thumbnail ?? null,
+          sha256: artifacts.resultSha256 ?? null,
+        });
+        downloadedCount += 1;
+        continue;
+      }
+
+      const localSha256 = diskSha256 ?? existing.sha256;
+      const remoteSha256 =
+        remote.remoteSha256 ??
+        (deps.probeRemoteSha256 ? await deps.probeRemoteSha256(remote.url).catch(() => null) : null);
+
+      if (remoteSha256) {
+        if (localSha256 && remoteSha256.toLowerCase() === localSha256.toLowerCase()) {
+          if (!existing.sha256 && localSha256) metadataChanged = true;
+          nextItems.push({
+            ...existing,
+            preview_url: remote.url,
+            sha256: existing.sha256 ?? localSha256,
+          });
+          continue;
+        }
+        const dl = await deps.downloadFile(remote.url, existing.path);
+        if (!isDownloadOk(dl)) {
+          lastError = downloadErrorText(dl);
+          nextItems.push(existing);
+          continue;
+        }
+        const artifacts = await collectArtifacts(existing.path);
+        nextItems.push({
+          path: existing.path,
+          filename: extractFileName(existing.path) ?? existing.filename,
+          preview_url: remote.url,
+          thumbnail: artifacts.thumbnail ?? existing.thumbnail,
+          sha256: artifacts.resultSha256 ?? remoteSha256,
+        });
+        replacedCount += 1;
+        continue;
+      }
+
+      stagingSeq += 1;
+      const stagingPath = makeStagingPath(existing.path, stagingSeq);
+      try {
+        const dl = await deps.downloadFile(remote.url, stagingPath);
+        if (!isDownloadOk(dl)) {
+          lastError = downloadErrorText(dl);
+          nextItems.push(existing);
+          continue;
+        }
+        const [newSha256, newSize, localSize] = await Promise.all([
+          deps.sha256(stagingPath),
+          deps.fileSize(stagingPath),
+          deps.fileSize(existing.path),
+        ]);
+        if (localSha256 && newSha256.toLowerCase() === localSha256.toLowerCase()) {
+          if (!existing.sha256 && localSha256) metadataChanged = true;
+          nextItems.push({
+            ...existing,
+            preview_url: remote.url,
+            sha256: existing.sha256 ?? localSha256,
+          });
+          continue;
+        }
+        if (newSize >= localSize) {
+          await deps.replaceFile(stagingPath, existing.path);
+          const artifacts = await collectArtifacts(existing.path);
+          nextItems.push({
+            path: existing.path,
+            filename: extractFileName(existing.path) ?? existing.filename,
+            preview_url: remote.url,
+            thumbnail: artifacts.thumbnail ?? existing.thumbnail,
+            sha256: artifacts.resultSha256 ?? newSha256,
+          });
+          replacedCount += 1;
+          continue;
+        }
+        keptLargerCount += 1;
+        nextItems.push(existing);
+      } finally {
+        await deps.removeFile(stagingPath).catch(() => {});
+      }
+    }
+
+    if (nextItems.length === 0) {
+      return { kind: "download_failed", message: lastError ?? "Download failed" };
+    }
+    const first = nextItems[0];
+    if (
+      downloadedCount > 0 ||
+      replacedCount > 0 ||
+      metadataChanged ||
+      nextItems.length !== existingItems.length
+    ) {
+      await deps.updateTask(fresh.id, "succeeded", {
+        resultPath: first.path,
+        previewUrl: first.preview_url,
+        ...(first.thumbnail ? { thumbnail: first.thumbnail } : {}),
+        ...(first.sha256 ? { resultSha256: first.sha256 } : {}),
+        resultItems: nextItems.length > 1 ? nextItems : null,
+      });
+      deps.onChanged();
+    }
+    if (replacedCount > 0) return { kind: "replaced_succeeded", resultPath: first.path };
+    if (downloadedCount > 0) return { kind: "updated_succeeded", resultPath: first.path, downloaded: true };
+    if (keptLargerCount > 0) return { kind: "kept_local_larger" };
+    if (lastError) return { kind: "download_failed", message: lastError };
+    return { kind: "already_complete", resultPath: first.path };
+  }
+
   async function runOne(task: HistoryTask, options: { skipSucceeded: boolean }): Promise<RefetchOutcome> {
     if (deps.isActive(task.id)) return { kind: "already_tracking" };
 
@@ -367,7 +572,8 @@ export function createHistoryRefetcher(deps: HistoryRefetchDeps): HistoryRefetch
         return { kind: "resumed", progress: probe.progress };
       }
       case "succeeded": {
-        if (existsLocally && fresh.result_path) {
+        const remoteItems = extractAllResultInfos(probe.data);
+        if (remoteItems.length <= 1 && existsLocally && fresh.result_path) {
           const artifacts = await collectArtifacts(fresh.result_path);
           await deps.updateTask(fresh.id, "succeeded", {
             resultPath: fresh.result_path,

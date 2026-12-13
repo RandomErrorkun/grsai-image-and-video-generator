@@ -201,6 +201,29 @@
   outline-offset: -2px;
 }
 
+/* 多文件结果白底小圈数量角标 */
+.history-item__count-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 2;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1f1f1f;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
 .history-item__image {
   width: 100%;
   height: 100%;
@@ -397,6 +420,88 @@
 .history-details__mono {
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 13.3px;
+}
+
+.history-details__results {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.history-details__result-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--history-thumb-border);
+  border-radius: 6px;
+  background: var(--history-prompt-bg);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 120ms ease-out, background 120ms ease-out;
+}
+
+.history-details__result-card:hover {
+  border-color: var(--accent);
+  background: var(--history-card-bg-hover);
+}
+
+.history-details__result-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--history-thumb-bg);
+}
+
+.history-details__result-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.history-details__result-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+}
+
+.history-details__result-idx {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1f1f1f;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.history-details__result-name {
+  width: 100%;
+  overflow: hidden;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .history-details__error {

@@ -4,16 +4,24 @@
  */
 import { DEFAULT_CONFIG } from "../core/config";
 import { extractFileName } from "../core/hash";
-import type { HistoryTask } from "../core/history";
+import { resultItemsOf, type HistoryTask } from "../core/history";
 import { pyStr } from "../core/py";
 
 /** 结果文件的扩展名是这些之一就是视频任务。 */
 const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mov", ".avi", ".mkv"];
+/** 结果文件的扩展名是这些之一就是音频文件。 */
+const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"];
 
 export function isVideoResult(path: string | null): boolean {
   if (path === null) return false;
   const lower = path.toLowerCase();
   return VIDEO_EXTENSIONS.some((extension) => lower.endsWith(extension));
+}
+
+export function isAudioResult(path: string | null): boolean {
+  if (path === null) return false;
+  const lower = path.toLowerCase();
+  return AUDIO_EXTENSIONS.some((extension) => lower.endsWith(extension));
 }
 
 export type StatusTone = "success" | "failed" | "other";
@@ -50,19 +58,35 @@ export function clampPage(page: number, pages: number): number {
 
 /** 结果还在才有缩略图和「打开文件夹」：只看状态和有没有路径，文件在不在另外再查。 */
 export function hasResult(task: HistoryTask): boolean {
-  return task.status === "succeeded" && Boolean(task.result_path);
+  return task.status === "succeeded" && resultItemsOf(task).length > 0;
+}
+
+/** 成功任务的结果文件数量（非成功或无结果返回 0）。 */
+export function resultCount(task: HistoryTask): number {
+  if (task.status !== "succeeded") return 0;
+  return resultItemsOf(task).length;
 }
 
 /**
  * 历史记录的结果文件名：
- * - succeeded 且有文件名/路径时返回纯文件名；
+ * - succeeded 且有文件名/路径时返回首结果纯文件名；
  * - running / failed / violation 或无结果文件时返回 null（界面统一显示 Null）。
  */
 export function resultFileName(
-  task: Pick<HistoryTask, "status" | "result_path" | "result_filename">,
+  task: Pick<HistoryTask, "status" | "result_path" | "result_filename" | "result_items" | "preview_url" | "thumbnail" | "result_sha256">,
 ): string | null {
   if (task.status !== "succeeded") return null;
+  const items = resultItemsOf(task);
+  if (items.length > 0 && items[0].filename) return items[0].filename;
   return task.result_filename || extractFileName(task.result_path);
+}
+
+/** 历史记录的全部结果文件名列表（非成功任务返回空数组）。 */
+export function resultFileNames(task: HistoryTask): string[] {
+  if (task.status !== "succeeded") return [];
+  return resultItemsOf(task)
+    .map((item) => item.filename)
+    .filter((name) => name !== "");
 }
 
 /** 卡片第二行。与源项目一样写死英文；视频任务再带时长。 */

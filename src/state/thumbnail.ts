@@ -7,8 +7,8 @@
  *   防止原文件被删后被同名文件冒名顶替。
  */
 import { inspectResultFileTaskHash } from "../core/hash";
-import type { HistoryTask } from "../core/history";
-import { isVideoResult } from "../pages/historyView";
+import { resultItemsOf, type HistoryResultItem, type HistoryTask } from "../core/history";
+import { isAudioResult, isVideoResult } from "../pages/historyView";
 import { platform } from "../platform";
 
 /** 缩略图边长（像素）：88px 展示位的 2x 清晰度，同时严格控制在 256×256 以内，单张约 4–10 KB。 */
@@ -134,9 +134,10 @@ function captureVideoThumbnail(url: string): Promise<string | null> {
   });
 }
 
-/** 为本地结果文件生成 176×176 低画质缩略图 data URL；在无 DOM 环境或解码失败时返回 null。 */
+/** 为本地结果文件生成 176×176 低画质缩略图 data URL；音频、无 DOM 环境或解码失败时返回 null。 */
 export async function generateThumbnailDataUrl(path: string): Promise<string | null> {
   if (typeof document === "undefined" || !path) return null;
+  if (isAudioResult(path)) return null;
   try {
     await platform.media.allow([path]);
   } catch {
@@ -199,4 +200,44 @@ export async function verifyHistoryResultFile(
     return { ok: true, path, needsBackfill: false };
   }
   return { ok: true, path, needsBackfill: true };
+}
+
+/** 校验单条结果文件项（可来自标量列或 result_items 数组）。 */
+export async function verifyResultItemFile(
+  item: Pick<HistoryResultItem, "path" | "sha256">,
+  taskId?: string,
+  deps: VerifyFileDeps = {
+    allowPath: (p) => platform.media.allow([p]),
+    exists: (p) => platform.fs.exists(p),
+    sha256: (p) => platform.fs.sha256(p),
+  },
+): Promise<VerifyResultOutcome> {
+  return verifyHistoryResultFile(
+    { id: taskId, result_path: item.path, result_sha256: item.sha256 },
+    deps,
+  );
+}
+
+export interface VerifiedItemEntry {
+  index: number;
+  item: HistoryResultItem;
+  outcome: VerifyResultOutcome;
+}
+
+/** 逐项校验某条历史记录的全部结果文件（单文件与多文件统一入口）。 */
+export async function verifyHistoryResultItems(
+  task: Pick<
+    HistoryTask,
+    "id" | "result_items" | "result_path" | "result_filename" | "preview_url" | "thumbnail" | "result_sha256"
+  >,
+  deps?: VerifyFileDeps,
+): Promise<VerifiedItemEntry[]> {
+  const items = resultItemsOf(task);
+  return Promise.all(
+    items.map(async (item, index) => ({
+      index,
+      item,
+      outcome: await verifyResultItemFile(item, task.id, deps),
+    })),
+  );
 }

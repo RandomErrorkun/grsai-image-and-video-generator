@@ -105,8 +105,13 @@ describe("task cards", () => {
     expect(h.top()).toMatchObject({ progress: 40, serverStatus: "running", taskId: "srv-7" });
     expect(taskStatusText(h.top(), plain)).toBe("Attempt 1: running");
 
-    run.emit({ type: "succeeded", resultPath: "C:\\out\\grsai_x.png" });
-    expect(h.top()).toMatchObject({ status: "succeeded", resultPath: "C:\\out\\grsai_x.png", progress: 100 });
+    run.emit({ type: "succeeded", resultPath: "C:\\out\\grsai_x.png", resultPaths: ["C:\\out\\grsai_x.png"] });
+    expect(h.top()).toMatchObject({
+      status: "succeeded",
+      resultPath: "C:\\out\\grsai_x.png",
+      resultPaths: ["C:\\out\\grsai_x.png"],
+      progress: 100,
+    });
     expect(taskStatusText(h.top(), plain)).toBe("✓ Success on 1st attempt");
   });
 
@@ -144,7 +149,7 @@ describe("task cards", () => {
       expect(taskStatusText(h.top(), plain)).toBe("Attempt 2: Starting...");
 
       h.latest().emit({ type: "submitted", taskId: "srv-8" });
-      h.latest().emit({ type: "succeeded", resultPath: null });
+      h.latest().emit({ type: "succeeded", resultPath: null, resultPaths: [] });
       expect(taskStatusText(h.top(), plain)).toBe("✓ Success on retry 1");
     } finally {
       vi.useRealTimers();
@@ -269,7 +274,12 @@ describe("task cards", () => {
     const hooks = { onSucceeded: vi.fn(), onFailed: vi.fn() };
     const spec: TaskSpec = { ...CAT, aspectRatio: "1:1", refImageUrls: ["C:\\in\\a.png"] };
     h.list.create({ prompt: spec.prompt, spec, autoRetry: false, hooks });
-    h.latest().emit({ type: "succeeded", resultPath: "C:\\out\\a.png" });
+    h.latest().emit({
+      type: "succeeded",
+      resultPath: "C:\\out\\a.png",
+      resultPaths: ["C:\\out\\a.png", "C:\\out\\b.png"],
+    });
+    expect(h.top().resultPaths).toEqual(["C:\\out\\a.png", "C:\\out\\b.png"]);
     expect(hooks.onSucceeded).toHaveBeenCalledTimes(1);
 
     const fresh = h.list.regenerate(1, true);
@@ -312,7 +322,7 @@ describe("task cards", () => {
       // 失败后正在等 1 秒自动重试，仍算未完成
       expect(h.list.hasUnfinished()).toBe(true);
       vi.advanceTimersByTime(1000);
-      h.latest().emit({ type: "succeeded", resultPath: "C:\\out\\a.png" });
+      h.latest().emit({ type: "succeeded", resultPath: "C:\\out\\a.png", resultPaths: ["C:\\out\\a.png"] });
       expect(h.list.hasUnfinished()).toBe(false);
     } finally {
       vi.useRealTimers();

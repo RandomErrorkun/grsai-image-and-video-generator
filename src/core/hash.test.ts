@@ -59,6 +59,10 @@ describe("extractFileName & inspectResultFileTaskHash", () => {
 
     expect(inspectResultFileTaskHash(`E:\\out\\grsai_2026-11-30-04-20-00_${hashA}.png`, taskA)).toBe("match");
     expect(inspectResultFileTaskHash(`E:\\out\\grsai_2026-11-30-04-20-00_${hashA}_1.png`, taskA)).toBe("match");
+    // 多文件 8 位前导零序号新命名格式
+    expect(inspectResultFileTaskHash(`E:\\out\\grsai_2026-12-13-21-30-00_00000001_${hashA}.png`, taskA)).toBe("match");
+    expect(inspectResultFileTaskHash(`E:\\out\\grsai_2026-12-13-21-30-00_00000002_${hashA}_1.mp4`, taskA)).toBe("match");
+    expect(inspectResultFileTaskHash(`E:\\out\\grsai_2026-12-13-21-30-00_00000001_${hashB}.png`, taskA)).toBe("mismatch");
     expect(inspectResultFileTaskHash(`E:\\out\\grsai_grsai_page_01_2026-11-30-04-20-00_${hashA}.png`, taskA)).toBe(
       "match",
     );

@@ -7,6 +7,7 @@ import {
   LEGACY_HISTORY_FILE,
   OLD_HISTORY_FILE,
   createHistoryStore,
+  resultItemsOf,
   type HistoryFiles,
   type SqlExecutor,
 } from "./history";
@@ -27,11 +28,12 @@ const ADDED_LATER = new Set([
   "result_filename",
   "thumbnail",
   "result_sha256",
+  "result_items",
 ]);
 const ALL_COLUMNS = [
   "id", "prompt", "model", "aspect_ratio", "image_size", "ref_images", "duration", "seed", "ref_audios",
   "first_frame", "last_frame", "ref_videos", "ref_video_options", "status", "created_at", "result_path",
-  "result_filename", "preview_url", "thumbnail", "result_sha256", "failure_reason", "error_message", "updated_at",
+  "result_filename", "preview_url", "thumbnail", "result_sha256", "result_items", "failure_reason", "error_message", "updated_at",
 ];
 
 const realFiles: HistoryFiles = {
@@ -160,8 +162,8 @@ function historySuite(kit: ExecutorKit) {
     it(
       // 内存库不建索引，这一条在那里只管表
       kit.indexNamesSql
-        ? "creates the table with all 22 columns and the index"
-        : "creates the table with all 22 columns",
+        ? "creates the table with all 24 columns and the index"
+        : "creates the table with all 24 columns",
       async () => {
         const { store, executor } = open();
         await store.ensureSchema();
@@ -399,6 +401,84 @@ function historySuite(kit: ExecutorKit) {
       });
       // 清理掉本用例留下的 keep-1，不影响后续测试
       await store.deleteTasks(["keep-1"]);
+      executor.close();
+    });
+
+    it("persists multi-file result_items and falls back to scalar fields for single-file rows", async () => {
+      const { store, executor } = open();
+      await store.ensureSchema();
+      await store.addTask({
+        id: "multi-1",
+        prompt: "split layers",
+        model: "nano-banana-3",
+        aspectRatio: "auto",
+        imageSize: "2K",
+      });
+      const updated = await store.updateTask("multi-1", "succeeded", {
+        resultPath: "C:\\out\\grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+        previewUrl: "https://cdn/layer1.png",
+        thumbnail: "data:image/webp;base64,AAA",
+        resultSha256: "a".repeat(64),
+        resultItems: [
+          {
+            path: "C:\\out\\grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+            filename: "grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+            preview_url: "https://cdn/layer1.png",
+            thumbnail: "data:image/webp;base64,AAA",
+            sha256: "a".repeat(64),
+          },
+          {
+            path: "C:\\out\\grsai_2026-12-13-21-00-00_00000002_0123456789abcdef.mp3",
+            filename: "grsai_2026-12-13-21-00-00_00000002_0123456789abcdef.mp3",
+            preview_url: "https://cdn/bgm.mp3",
+            thumbnail: null,
+            sha256: "b".repeat(64),
+          },
+        ],
+      });
+      expect(updated?.result_items).toHaveLength(2);
+      expect(resultItemsOf(updated!)).toEqual([
+        {
+          path: "C:\\out\\grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+          filename: "grsai_2026-12-13-21-00-00_00000001_0123456789abcdef.png",
+          preview_url: "https://cdn/layer1.png",
+          thumbnail: "data:image/webp;base64,AAA",
+          sha256: "a".repeat(64),
+        },
+        {
+          path: "C:\\out\\grsai_2026-12-13-21-00-00_00000002_0123456789abcdef.mp3",
+          filename: "grsai_2026-12-13-21-00-00_00000002_0123456789abcdef.mp3",
+          preview_url: "https://cdn/bgm.mp3",
+          thumbnail: null,
+          sha256: "b".repeat(64),
+        },
+      ]);
+
+      // 单文件旧记录无 result_items 时，resultItemsOf 从标量列回退构造 1 项
+      await store.addTask({
+        id: "single-legacy",
+        prompt: "one",
+        model: "nano-banana-pro",
+        aspectRatio: "1:1",
+        imageSize: "1K",
+      });
+      const single = await store.updateTask("single-legacy", "succeeded", {
+        resultPath: "C:\\out\\grsai_2026-12-13-21-00-00_fedcba9876543210.png",
+        previewUrl: "https://cdn/one.png",
+        resultSha256: "c".repeat(64),
+      });
+      expect(single?.result_items).toBeNull();
+      expect(resultItemsOf(single!)).toEqual([
+        {
+          path: "C:\\out\\grsai_2026-12-13-21-00-00_fedcba9876543210.png",
+          filename: "grsai_2026-12-13-21-00-00_fedcba9876543210.png",
+          preview_url: "https://cdn/one.png",
+          thumbnail: null,
+          sha256: "c".repeat(64),
+        },
+      ]);
+
+      await store.deleteTasks(["multi-1", "single-legacy"]);
       executor.close();
     });
   });

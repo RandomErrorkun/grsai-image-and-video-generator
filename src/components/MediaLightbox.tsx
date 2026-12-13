@@ -20,11 +20,14 @@ import {
   ArrowClockwise20Regular,
   ArrowCounterclockwise20Regular,
   ArrowReset20Regular,
+  ChevronLeft24Regular,
+  ChevronRight24Regular,
   Copy20Regular,
   Dismiss20Regular,
   FolderOpen20Regular,
   FullScreenMaximize20Regular,
   FullScreenMinimize20Regular,
+  MusicNote224Regular,
   Next20Regular,
   Open20Regular,
   Pause20Regular,
@@ -44,9 +47,13 @@ import {
   getPreviewTarget,
   openFullscreenPreview,
   openInlinePreview,
+  selectPreviewIndex,
+  stepPreviewIndex,
   subscribePreview,
+  type PreviewItem,
   type PreviewTarget,
 } from "../state/preview";
+import { MediaThumb } from "./MediaThumb";
 import { notice } from "./Notice";
 import "./MediaLightbox.css";
 
@@ -141,11 +148,12 @@ export function MediaLightboxHost() {
 
   return (
     <MediaLightbox
-      key={target.path}
       target={target}
       isFullscreen={false}
       onClose={closePreview}
       onToggleFullscreen={toggleFullscreen}
+      onSelectIndex={selectPreviewIndex}
+      onStepIndex={stepPreviewIndex}
     />
   );
 }
@@ -160,40 +168,71 @@ export function MediaLightbox({
   isFullscreen = false,
   onClose = closePreview,
   onToggleFullscreen,
+  onSelectIndex,
+  onStepIndex,
 }: {
   target: PreviewTarget;
   isFullscreen?: boolean;
   onClose?: () => void;
   onToggleFullscreen?: () => void;
+  onSelectIndex?: (index: number) => void;
+  onStepIndex?: (delta: -1 | 1) => void;
 }) {
   const t = useTr();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const galleryItems: readonly PreviewItem[] =
+    target.items && target.items.length > 1 ? target.items : [{ path: target.path, kind: target.kind, label: target.label }];
+  const hasGallery = galleryItems.length > 1;
+  const activeIndex = hasGallery ? Math.max(0, Math.min(galleryItems.length - 1, target.index ?? 0)) : 0;
   const isDataUrl = target.path.startsWith("data:");
   const [ready, setReady] = useState(isDataUrl);
+  const stripRef = useRef<HTMLDivElement>(null);
 
-  // F11 在窗口内灯箱与独立全屏子窗口之间无缝切换
+  // 切图时清空右键菜单并把当前缩略图滚入视野
   useEffect(() => {
-    if (!onToggleFullscreen) return;
+    setMenu(null);
+    const activeBtn = stripRef.current?.querySelector<HTMLButtonElement>(".lightbox__thumb--active");
+    activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [target.path, activeIndex]);
+
+  // F11 全屏切换 + 多文件画廊快捷键（PageUp/PageDown 与 Ctrl+左右键在所有媒体类型下均可用）
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "F11") {
+      if (event.key === "F11" && onToggleFullscreen) {
         event.preventDefault();
         setMenu(null);
         onToggleFullscreen();
+        return;
+      }
+      if (!hasGallery || !onStepIndex) return;
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.key === "PageUp" || (event.ctrlKey && event.key === "ArrowLeft")) {
+        event.preventDefault();
+        onStepIndex(-1);
+      } else if (event.key === "PageDown" || (event.ctrlKey && event.key === "ArrowRight")) {
+        event.preventDefault();
+        onStepIndex(1);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onToggleFullscreen]);
+  }, [hasGallery, onStepIndex, onToggleFullscreen]);
 
-  // 允许访问本地路径后再渲染（内存 data URL 直接就绪）
+  const localPathsKey = galleryItems
+    .map((item) => item.path)
+    .filter((p) => !p.startsWith("data:"))
+    .join("\n");
+
+  // 一次性放行当前画廊里的全部本地路径（含底部缩略图条），避免切换条目时反复等待
   useEffect(() => {
-    if (isDataUrl) {
+    const localPaths = localPathsKey ? localPathsKey.split("\n") : [];
+    if (localPaths.length === 0) {
       setReady(true);
       return;
     }
     let cancelled = false;
     runAsync(
-      platform.media.allow([target.path]).then(
+      platform.media.allow(localPaths).then(
         () => {
           if (!cancelled) setReady(true);
         },
@@ -205,7 +244,7 @@ export function MediaLightbox({
     return () => {
       cancelled = true;
     };
-  }, [isDataUrl, target.path]);
+  }, [localPathsKey]);
 
   // 点击别处关闭右键菜单
   useEffect(() => {
@@ -246,9 +285,14 @@ export function MediaLightbox({
       }}
     >
       <div className="lightbox__header">
-        <span className="lightbox__filename" title={isDataUrl ? filename : target.path}>
-          {filename}
-        </span>
+        <div className="lightbox__header-left">
+          {hasGallery ? (
+            <span className="lightbox__counter">{`${activeIndex + 1} / ${galleryItems.length}`}</span>
+          ) : null}
+          <span className="lightbox__filename" title={isDataUrl ? filename : target.path}>
+            {filename}
+          </span>
+        </div>
         <Tooltip content={t("preview.close")} relationship="label">
           <Button
             appearance="transparent"
@@ -260,10 +304,42 @@ export function MediaLightbox({
         </Tooltip>
       </div>
 
+      {hasGallery && onStepIndex ? (
+        <>
+          <button
+            type="button"
+            className="lightbox__nav lightbox__nav--prev"
+            disabled={activeIndex <= 0}
+            aria-label={t("preview.prev_item")}
+            title={t("preview.prev_item")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onStepIndex(-1);
+            }}
+          >
+            <ChevronLeft24Regular />
+          </button>
+          <button
+            type="button"
+            className="lightbox__nav lightbox__nav--next"
+            disabled={activeIndex >= galleryItems.length - 1}
+            aria-label={t("preview.next_item")}
+            title={t("preview.next_item")}
+            onClick={(event) => {
+              event.stopPropagation();
+              onStepIndex(1);
+            }}
+          >
+            <ChevronRight24Regular />
+          </button>
+        </>
+      ) : null}
+
       {!ready ? (
         <div className="lightbox__stage" />
       ) : target.kind === "video" ? (
         <VideoLightboxBody
+          key={target.path}
           path={target.path}
           menu={menu}
           isFullscreen={isFullscreen}
@@ -274,8 +350,24 @@ export function MediaLightbox({
           onOpenFolder={openFolder}
           onOpenSystem={openSystem}
         />
+      ) : target.kind === "audio" ? (
+        <AudioLightboxBody
+          key={target.path}
+          path={target.path}
+          filename={filename}
+          menu={menu}
+          isFullscreen={isFullscreen}
+          onClose={onClose}
+          onToggleFullscreen={onToggleFullscreen}
+          onCloseMenu={() => setMenu(null)}
+          onOpenMenu={openMenu}
+          onOpenFolder={openFolder}
+          onOpenSystem={openSystem}
+          onStepGallery={hasGallery ? onStepIndex : undefined}
+        />
       ) : (
         <ImageLightboxBody
+          key={target.path}
           path={target.path}
           kind={target.kind}
           menu={menu}
@@ -286,8 +378,35 @@ export function MediaLightbox({
           onOpenMenu={openMenu}
           onOpenFolder={openFolder}
           onOpenSystem={openSystem}
+          onStepGallery={hasGallery ? onStepIndex : undefined}
         />
       )}
+
+      {hasGallery && ready && onSelectIndex ? (
+        <div ref={stripRef} className="lightbox__strip" role="tablist" aria-label={t("preview.gallery_strip")}>
+          {galleryItems.map((item, idx) => {
+            const label = item.label ?? (item.path.startsWith("data:") ? `#${idx + 1}` : platform.paths.basename(item.path));
+            const active = idx === activeIndex;
+            return (
+              <button
+                key={`${item.path}#${idx}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={active ? "lightbox__thumb lightbox__thumb--active" : "lightbox__thumb"}
+                title={`#${idx + 1} · ${label}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectIndex(idx);
+                }}
+              >
+                <MediaThumb path={item.path} className="lightbox__thumb-media" alt={label} />
+                <span className="lightbox__thumb-idx">{idx + 1}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -302,6 +421,7 @@ interface BodyProps {
   onOpenMenu(event: ReactMouseEvent): void;
   onOpenFolder(): void;
   onOpenSystem(): void;
+  onStepGallery?: (delta: -1 | 1) => void;
 }
 
 /** 图像 / SVG / GIF 预览主体。 */
@@ -316,6 +436,7 @@ function ImageLightboxBody({
   onOpenMenu,
   onOpenFolder,
   onOpenSystem,
+  onStepGallery,
 }: BodyProps & { kind: "image" | "gif" | "svg" }) {
   const t = useTr();
   const [zoom, setZoom] = useState(1);
@@ -474,12 +595,12 @@ function ImageLightboxBody({
       // 在 FPS 输入框里打字时不抢占方向键、空格和数字键
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if (gifFrames && gifFrames.length > 1) {
-        if (event.key === "ArrowLeft") {
+        if (!event.ctrlKey && event.key === "ArrowLeft") {
           event.preventDefault();
           stepGifFrame(-1);
           return;
         }
-        if (event.key === "ArrowRight") {
+        if (!event.ctrlKey && event.key === "ArrowRight") {
           event.preventDefault();
           stepGifFrame(1);
           return;
@@ -487,6 +608,17 @@ function ImageLightboxBody({
         if (event.key === " ") {
           event.preventDefault();
           setGifPlaying((p) => !p);
+          return;
+        }
+      } else if (onStepGallery && !event.ctrlKey) {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          onStepGallery(-1);
+          return;
+        }
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          onStepGallery(1);
           return;
         }
       }
@@ -503,7 +635,7 @@ function ImageLightboxBody({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fpsMenuOpen, gifFrames, menu, onClose, onCloseMenu, resetView, stepGifFrame, zoomBy]);
+  }, [fpsMenuOpen, gifFrames, menu, onClose, onCloseMenu, onStepGallery, resetView, stepGifFrame, zoomBy]);
 
   const copyCurrent = useCallback(async () => {
     onCloseMenu();
@@ -885,10 +1017,10 @@ function VideoLightboxBody({
         else onClose();
         return;
       }
-      if (event.key === "ArrowLeft") {
+      if (!event.ctrlKey && event.key === "ArrowLeft") {
         event.preventDefault();
         stepFrame(-1);
-      } else if (event.key === "ArrowRight") {
+      } else if (!event.ctrlKey && event.key === "ArrowRight") {
         event.preventDefault();
         stepFrame(1);
       } else if (event.key === " ") {
@@ -1092,6 +1224,226 @@ function VideoLightboxBody({
           >
             {t("preview.copy_frame")}
           </button>
+          {onToggleFullscreen ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="lightbox__menu-item"
+              onClick={() => {
+                onCloseMenu();
+                onToggleFullscreen();
+              }}
+            >
+              {isFullscreen ? t("preview.exit_fullscreen") : t("preview.fullscreen")}
+            </button>
+          ) : null}
+          {!path.startsWith("data:") ? (
+            <>
+              <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenFolder}>
+                {t("preview.open_folder")}
+              </button>
+              <button type="button" role="menuitem" className="lightbox__menu-item" onClick={onOpenSystem}>
+                {t("preview.open_system")}
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** 音频预览主体（用于多模态/Omni 任务产出的音频文件）：播放/暂停/停止、进度条、音量条、目录/系统打开。 */
+function AudioLightboxBody({
+  path,
+  filename,
+  menu,
+  isFullscreen,
+  onClose,
+  onToggleFullscreen,
+  onCloseMenu,
+  onOpenMenu,
+  onOpenFolder,
+  onOpenSystem,
+  onStepGallery,
+}: BodyProps & { filename: string }) {
+  const t = useTr();
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const src = path.startsWith("data:") ? path : platform.media.url(path);
+
+  const togglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused || audio.ended) runAsync(audio.play());
+    else audio.pause();
+  }, []);
+
+  const stop = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.pause();
+    audio.currentTime = 0;
+    setCurrentTime(0);
+    setPlaying(false);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (menu) onCloseMenu();
+        else onClose();
+        return;
+      }
+      if (event.key === " ") {
+        event.preventDefault();
+        togglePlay();
+      } else if (onStepGallery && !event.ctrlKey && event.key === "ArrowLeft") {
+        event.preventDefault();
+        onStepGallery(-1);
+      } else if (onStepGallery && !event.ctrlKey && event.key === "ArrowRight") {
+        event.preventDefault();
+        onStepGallery(1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [menu, onClose, onCloseMenu, onStepGallery, togglePlay]);
+
+  return (
+    <>
+      <div
+        className="lightbox__stage"
+        onContextMenu={onOpenMenu}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
+        <div className="lightbox__audio-card" onClick={togglePlay}>
+          <MusicNote224Regular className="lightbox__audio-icon" />
+          <div className="lightbox__audio-name" title={filename}>{filename}</div>
+          <div className="lightbox__audio-time">{`${formatTime(currentTime)} / ${formatTime(duration)}`}</div>
+        </div>
+        <audio
+          ref={audioRef}
+          src={src}
+          preload="auto"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
+          onLoadedMetadata={(event) => {
+            const a = event.currentTarget;
+            if (Number.isFinite(a.duration)) setDuration(a.duration);
+          }}
+          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+        />
+      </div>
+
+      <div className="lightbox__toolbar lightbox__toolbar--video">
+        <Tooltip content={playing ? t("preview.pause") : t("preview.play")} relationship="label">
+          <Button
+            appearance="transparent"
+            className="lightbox__icon-btn"
+            icon={playing ? <Pause20Regular /> : <Play20Regular />}
+            aria-label={playing ? t("preview.pause") : t("preview.play")}
+            onClick={togglePlay}
+          />
+        </Tooltip>
+        <Tooltip content={t("preview.stop")} relationship="label">
+          <Button
+            appearance="transparent"
+            className="lightbox__icon-btn"
+            icon={<Stop20Regular />}
+            aria-label={t("preview.stop")}
+            onClick={stop}
+          />
+        </Tooltip>
+        <span className="lightbox__time">
+          {formatTime(currentTime)} / {formatTime(duration)}
+        </span>
+        <input
+          type="range"
+          className="lightbox__seek"
+          min={0}
+          max={duration > 0 ? duration : 0}
+          step={0.01}
+          value={Math.min(currentTime, duration || 0)}
+          aria-label="Seek"
+          onChange={(event) => {
+            const next = Number(event.target.value);
+            if (audioRef.current) audioRef.current.currentTime = next;
+            setCurrentTime(next);
+          }}
+        />
+        <Tooltip content={muted ? t("preview.unmute") : t("preview.mute")} relationship="label">
+          <Button
+            appearance="transparent"
+            className="lightbox__icon-btn"
+            icon={muted || volume === 0 ? <SpeakerMute20Regular /> : <Speaker220Regular />}
+            aria-label={muted ? t("preview.unmute") : t("preview.mute")}
+            onClick={() => {
+              const next = !muted;
+              setMuted(next);
+              if (audioRef.current) audioRef.current.muted = next;
+            }}
+          />
+        </Tooltip>
+        <input
+          type="range"
+          className="lightbox__volume"
+          min={0}
+          max={1}
+          step={0.05}
+          value={muted ? 0 : volume}
+          aria-label="Volume"
+          onChange={(event) => {
+            const next = Number(event.target.value);
+            setVolume(next);
+            const isMuted = next === 0;
+            setMuted(isMuted);
+            if (audioRef.current) {
+              audioRef.current.volume = next;
+              audioRef.current.muted = isMuted;
+            }
+          }}
+        />
+        {!path.startsWith("data:") ? (
+          <>
+            <span className="lightbox__divider" />
+            <Tooltip content={t("preview.open_folder")} relationship="label">
+              <Button
+                appearance="transparent"
+                className="lightbox__icon-btn"
+                icon={<FolderOpen20Regular />}
+                aria-label={t("preview.open_folder")}
+                onClick={onOpenFolder}
+              />
+            </Tooltip>
+            <Tooltip content={t("preview.open_system")} relationship="label">
+              <Button
+                appearance="transparent"
+                className="lightbox__icon-btn"
+                icon={<Open20Regular />}
+                aria-label={t("preview.open_system")}
+                onClick={onOpenSystem}
+              />
+            </Tooltip>
+          </>
+        ) : null}
+      </div>
+
+      {menu ? (
+        <div
+          className="lightbox__menu"
+          role="menu"
+          style={{ left: menu.x, top: menu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
           {onToggleFullscreen ? (
             <button
               type="button"

@@ -40,6 +40,8 @@ export interface TaskCard {
   /** 服务端任务 id，提交一成功就有。 */
   taskId: string | null;
   resultPath: string | null;
+  /** 多文件任务产出的全部本地结果路径（单文件时为单元素数组，未完成时为空数组）。 */
+  resultPaths: string[];
   /** 失败原因，给用户看的那一句，不带前缀。 */
   error: string | null;
   failureReason: string | null;
@@ -167,6 +169,7 @@ export class TaskList {
       progress: 0,
       taskId: null,
       resultPath: null,
+      resultPaths: [],
       error: null,
       failureReason: null,
       delivery: null,
@@ -204,6 +207,7 @@ export class TaskList {
       progress: input.progress ?? 0,
       taskId: input.taskId,
       resultPath: null,
+      resultPaths: [],
       error: null,
       failureReason: null,
       delivery: null,
@@ -301,6 +305,8 @@ export class TaskList {
       serverStatus: null,
       progress: 0,
       taskId: null,
+      resultPath: null,
+      resultPaths: [],
       error: null,
       failureReason: null,
       delivery: null,
@@ -330,8 +336,21 @@ export class TaskList {
         this.update(index, { status: "running", progress: event.progress, serverStatus: event.status });
         break;
       case "succeeded": {
-        diag(`task ${index} succeeded: ${event.resultPath ?? "(no file)"}`);
-        const card = this.update(index, { status: "succeeded", resultPath: event.resultPath, progress: 100 });
+        const resultPaths =
+          event.resultPaths && event.resultPaths.length > 0
+            ? [...event.resultPaths]
+            : event.resultPath
+              ? [event.resultPath]
+              : [];
+        diag(
+          `task ${index} succeeded: ${event.resultPath ?? "(no file)"}${resultPaths.length > 1 ? ` (+${resultPaths.length - 1} more)` : ""}`,
+        );
+        const card = this.update(index, {
+          status: "succeeded",
+          resultPath: event.resultPath,
+          resultPaths,
+          progress: 100,
+        });
         if (card) this.hooks.get(index)?.onSucceeded?.(card);
         break;
       }

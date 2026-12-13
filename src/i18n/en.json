@@ -802,5 +802,9 @@
   "settings.models.save_to_input.content": "Off by default (kept in memory for preview/copy, saved to input/ only when sent to a reference box). Turn on to archive every extraction under input/YYYY-MM-DD/",
   "generator.hint_nano_banana_3": "Note: nano-banana-3 supports 1K/2K/4K (no 8K) plus layer separation and transparent PNG background via prompt. Split layers return multiple images charged as a single call.",
   "video.aspect.adaptive": "Adaptive",
-  "video.hint_happywan": "Note: happywan supports 480p/720p/1080p and 2-45s videos; up to 50 reference images, 10 reference videos (45s total, billed per input second at output resolution rate), and 10 reference audios (45s total). First/last frame mode is mutually exclusive with images/audios/videos."
+  "video.hint_happywan": "Note: happywan supports 480p/720p/1080p and 2-45s videos; up to 50 reference images, 10 reference videos (45s total, billed per input second at output resolution rate), and 10 reference audios (45s total). First/last frame mode is mutually exclusive with images/audios/videos.",
+  "preview.prev_item": "Previous file",
+  "preview.next_item": "Next file",
+  "preview.gallery_strip": "Result files",
+  "history.partial_files_missing": "{missing} of {total} result file(s) are missing or modified. Showing the remaining files."
 }

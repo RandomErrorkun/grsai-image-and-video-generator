@@ -21,15 +21,25 @@ import {
   type HttpRequest,
   type LocalFiles,
 } from "./api";
-import type { HistoryStore } from "./history";
-import { taskIdHash } from "./hash";
+import type { HistoryResultItem, HistoryStore } from "./history";
+import { extractFileName, taskIdHash } from "./hash";
 import { VIDEO_MODEL_SET } from "./modelCatalog";
 import { formatFileTime, pyInt, pyStr } from "./py";
 
-/** 结果地址里能认出的扩展名；认不出时视频用 mp4，其余用 png。 */
+/** 结果地址里能认出的扩展名（涵盖图片、动图、矢量图、视频与音频）；认不出时视频模型用 mp4，其余用 png。 */
 export const RESULT_URL_EXTENSIONS = [
-  ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".mp4", ".webm", ".mov", ".avi", ".mkv",
+  ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg",
+  ".mp4", ".webm", ".mov", ".avi", ".mkv",
+  ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg",
 ] as const;
+
+/** 多文件任务序号的固定宽度（前导 0 补位，确保按文件名排序即数组原始顺序）。 */
+export const MULTI_RESULT_SEQ_WIDTH = 8;
+
+/** 把 0 起数组下标格式化为 8 位前导 0 编号（1 起：00000001, 00000002, ...）。 */
+export function formatResultSequence(index: number): string {
+  return String(Math.max(1, Math.trunc(index) + 1)).padStart(MULTI_RESULT_SEQ_WIDTH, "0");
+}
 
 /**
  * 源项目下载结果时不检查状态码，服务端的出错页也会被当成图片存下来。
@@ -64,7 +74,14 @@ export type TaskProbeResult =
 
 /** 下载结果并写回历史库的返回结果。 */
 export type DownloadResultsOutcome =
-  | { ok: true; resultPath: string | null; previewUrl: string | null; reused: boolean }
+  | {
+      ok: true;
+      resultPath: string | null;
+      resultPaths: string[];
+      resultItems: HistoryResultItem[];
+      previewUrl: string | null;
+      reused: boolean;
+    }
   | { ok: false; reason: string; failureReason: string };
 
 export interface TaskDeps {
@@ -99,7 +116,7 @@ export type TaskEvent =
   | { type: "submitting" }
   | { type: "submitted"; taskId: string }
   | { type: "progress"; progress: number; status: string }
-  | { type: "succeeded"; resultPath: string | null }
+  | { type: "succeeded"; resultPath: string | null; resultPaths: string[] }
   | { type: "failed"; reason: string; failureReason: string; delivery?: FailureDelivery };
 
 export interface TaskHandle {
@@ -139,28 +156,50 @@ export function extensionForUrl(url: unknown, defaultExt: string): string {
 }
 
 /**
- * 结果文件去掉序号和扩展名的主名：
- * - 带任务 ID：`grsai_<时间戳>_<16位小写哈希>`（有前缀时为 `grsai_<前缀>_<时间戳>_<16位小写哈希>`）
- * - 未传任务 ID：`grsai_<时间戳>`（有前缀时为 `grsai_<前缀>_<时间戳>`）
+ * 结果文件不含扩展名的主名：
+ * - 单文件（不传 sequenceIndex）：`grsai_<时间戳>_<16位小写哈希>`（有前缀时为 `grsai_<前缀>_<时间戳>_<16位小写哈希>`）
+ * - 多文件（传 0 起 sequenceIndex）：`grsai_<时间戳>_<8位前导0序号>_<16位小写哈希>`（同一任务共享同一时间戳，按文件排序即原始顺序）
+ * - 未传任务 ID：`grsai_<时间戳>`（多文件时追加 `_<8位前导0序号>`）
  */
 export function resultFileStem(
   prefix: string | null | undefined,
   timestamp: string,
   taskId?: string | null,
+  sequenceIndex?: number,
 ): string {
   const cleaned = (prefix ?? "").trim();
+  const base = cleaned ? `grsai_${cleaned}_${timestamp}` : `grsai_${timestamp}`;
+  const seq = sequenceIndex !== undefined ? `_${formatResultSequence(sequenceIndex)}` : "";
   const suffix = taskId && taskId.trim() ? `_${taskIdHash(taskId)}` : "";
-  return cleaned ? `grsai_${cleaned}_${timestamp}${suffix}` : `grsai_${timestamp}${suffix}`;
+  return `${base}${seq}${suffix}`;
 }
 
 /**
- * 为某个历史任务生成唯一且确定的文件主名（不含扩展名），格式与正常下载统一为 `grsai_<时间戳>_<16位小写哈希>`：
- * 同一任务多次点击「再获取」始终映射到同一路径，不会产生重复副本。
+ * 为某个历史任务生成唯一且确定的文件主名（不含扩展名），格式与正常下载完全一致：
+ * - 单文件：`grsai_<时间戳>_<16位小写哈希>`
+ * - 多文件（传 0 起 sequenceIndex）：`grsai_<时间戳>_<8位前导0序号>_<16位小写哈希>`
  */
-export function deterministicResultStem(createdAt: string | null | undefined, taskId: string): string {
+export function deterministicResultStem(
+  createdAt: string | null | undefined,
+  taskId: string,
+  sequenceIndex?: number,
+): string {
   const stamp = (createdAt ?? "").trim().replace(/[\s:]+/g, "-").replace(/[^0-9A-Za-z_-]/g, "");
+  const seq = sequenceIndex !== undefined ? `_${formatResultSequence(sequenceIndex)}` : "";
   const hash = taskIdHash(taskId);
-  return stamp ? `grsai_${stamp}_${hash}` : `grsai_${hash}`;
+  return stamp ? `grsai_${stamp}${seq}_${hash}` : `grsai${seq}_${hash}`;
+}
+
+/**
+ * 把已经拼好的确定性主名（如 `grsai_<stamp>_<16hex>`）在多文件场景下插入 8 位序号：
+ * `grsai_<stamp>_<16hex>` -> `grsai_<stamp>_00000001_<16hex>`；
+ * 若不是标准带 16 位哈希结尾的自定义主名，则退回末尾追加 `_00000001`。
+ */
+export function indexedDeterministicStem(baseStem: string, sequenceIndex: number): string {
+  const seq = formatResultSequence(sequenceIndex);
+  const match = /^(.*)_([0-9a-f]{16})$/i.exec(baseStem);
+  if (match) return `${match[1]}_${seq}_${match[2]}`;
+  return `${baseStem}_${seq}`;
 }
 
 /** 提交并发闸：超过上限的提交严格按先来后到排队，释放槽位时精确唤醒需要补位的任务，避免惊群。 */
@@ -482,18 +521,15 @@ export class TaskScheduler {
 
   /**
    * 串行检查并预占结果文件路径：同时规避磁盘已存在文件与并发在途下载的 TOCTOU 竞态。
-   * 单结果默认 `<baseStem>.<ext>`，多结果默认 `<baseStem>_<index+1>.<ext>`，撞名时追加 `_1/_2...`。
+   * 撞名时追加 `_1/_2...`。
    */
   private reserveResultPath(
     outputDir: string,
-    baseStem: string,
+    stem: string,
     ext: string,
-    index: number,
-    total: number,
   ): Promise<string> {
     return this.withPathLock(async () => {
       const { join, exists } = this.deps.files;
-      const stem = total > 1 ? `${baseStem}_${index + 1}` : baseStem;
       const isTaken = async (candidate: string): Promise<boolean> =>
         this.reservedPaths.has(candidate.toLowerCase()) || (await exists(candidate));
 
@@ -510,7 +546,8 @@ export class TaskScheduler {
 
   /**
    * 下载远端已完成任务的结果并写回历史库。
-   * 当 spec 指定了 preferredResultPath 或 deterministicStem 且对应文件已在本地存在时，直接复用不重复下载。
+   * - 同一任务若产出多个文件，共享同一个任务级时间戳并按数组顺序编排 8 位前导零序号；
+   * - 当 spec 指定了 preferredResultPath（仅单结果时直接短路复用）或 deterministicStem 且对应文件已在本地存在时，直接复用不重复下载。
    */
   async downloadResults(
     spec: TaskSpec,
@@ -530,20 +567,36 @@ export class TaskScheduler {
     const firstUrl = (firstEntry as Record<string, unknown>).url;
     const previewUrl = firstUrl ? (typeof firstUrl === "string" ? firstUrl : pyStr(firstUrl)) : null;
 
-    // 历史任务已记录本地路径且文件仍在磁盘上时，直接复用，不重复下载
-    if (spec.preferredResultPath && (await this.deps.files.exists(spec.preferredResultPath))) {
+    // 仅单结果任务且历史记录的本地文件仍在磁盘上时直接复用；多结果任务需逐个检查确保不漏下其余文件
+    if (results.length === 1 && spec.preferredResultPath && (await this.deps.files.exists(spec.preferredResultPath))) {
       const extra = await this.collectArtifacts(spec.preferredResultPath);
+      const item: HistoryResultItem = {
+        path: spec.preferredResultPath,
+        filename: extractFileName(spec.preferredResultPath) ?? "",
+        preview_url: previewUrl,
+        thumbnail: extra.thumbnail ?? null,
+        sha256: extra.resultSha256 ?? null,
+      };
       await this.deps.history.updateTask(taskId, "succeeded", {
         resultPath: spec.preferredResultPath,
         previewUrl,
         ...extra,
         ...(spec.clearFailureOnSuccess ? { clearFailure: true } : {}),
       });
-      return { ok: true, resultPath: spec.preferredResultPath, previewUrl, reused: true };
+      return {
+        ok: true,
+        resultPath: spec.preferredResultPath,
+        resultPaths: [spec.preferredResultPath],
+        resultItems: [item],
+        previewUrl,
+        reused: true,
+      };
     }
 
-    const downloaded: string[] = [];
-    let firstFile: string | null = null;
+    // 同一任务的所有结果文件共享同一个时间戳，防止跨秒导致排序散乱
+    const taskTimestamp = formatFileTime(this.now());
+    const isMulti = results.length > 1;
+    const downloaded: Array<{ path: string; previewUrl: string | null }> = [];
     let reusedAny = false;
     for (const [index, result] of results.entries()) {
       if (typeof result !== "object" || result === null || Array.isArray(result)) {
@@ -551,10 +604,11 @@ export class TaskScheduler {
       }
       const imgUrl = (result as Record<string, unknown>).url;
       if (!imgUrl) continue;
+      const itemUrl = typeof imgUrl === "string" ? imgUrl : pyStr(imgUrl);
       let reservedPath: string | null = null;
       try {
         const defaultExt = VIDEO_MODEL_SET.has(spec.model) ? "mp4" : "png";
-        const ext = extensionForUrl(imgUrl, defaultExt);
+        const ext = extensionForUrl(itemUrl, defaultExt);
         const outputDir = spec.outputDir || this.deps.settings().outputFolder;
         if (typeof outputDir !== "string") {
           throw new TypeError("expected str, bytes or os.PathLike object, not NoneType");
@@ -562,7 +616,9 @@ export class TaskScheduler {
         if (!(await this.deps.files.exists(outputDir))) await this.deps.files.makeDirs(outputDir);
         let filepath: string;
         if (spec.deterministicStem) {
-          const stem = results.length > 1 ? `${spec.deterministicStem}_${index + 1}` : spec.deterministicStem;
+          const stem = isMulti
+            ? indexedDeterministicStem(spec.deterministicStem, index)
+            : spec.deterministicStem;
           const picked = await this.withPathLock(async () => {
             const { join, exists } = this.deps.files;
             const candidate = join(outputDir, `${stem}.${ext}`);
@@ -586,26 +642,23 @@ export class TaskScheduler {
           });
           filepath = picked.filepath;
           if (picked.reused) {
-            downloaded.push(filepath);
+            downloaded.push({ path: filepath, previewUrl: itemUrl });
             reusedAny = true;
-            if (index === 0) firstFile = filepath;
             continue;
           }
           reservedPath = filepath;
         } else {
-          const timestamp = formatFileTime(this.now());
-          const baseStem = resultFileStem(spec.filenamePrefix, timestamp, taskId);
-          filepath = await this.reserveResultPath(outputDir, baseStem, ext, index, results.length);
+          const stem = resultFileStem(spec.filenamePrefix, taskTimestamp, taskId, isMulti ? index : undefined);
+          filepath = await this.reserveResultPath(outputDir, stem, ext);
           reservedPath = filepath;
         }
-        const outcome = await this.deps.http.download(pyStr(imgUrl), filepath);
+        const outcome = await this.deps.http.download(itemUrl, filepath);
         const succeeded =
           outcome.outcome === "responded" && outcome.status >= 200 && outcome.status < 300;
         if (!succeeded && (REQUIRE_SUCCESS_STATUS_FOR_DOWNLOAD || outcome.outcome !== "responded")) {
           throw new Error(outcome.outcome === "responded" ? `HTTP ${outcome.status}` : outcome.message);
         }
-        downloaded.push(filepath);
-        if (index === 0) firstFile = filepath;
+        downloaded.push({ path: filepath, previewUrl: itemUrl });
       } catch (error) {
         this.deps.log?.(`[TaskScheduler] Download error for result ${index}: ${errorText(error)}`);
       } finally {
@@ -614,14 +667,35 @@ export class TaskScheduler {
     }
 
     if (downloaded.length) {
-      const extra = firstFile ? await this.collectArtifacts(firstFile) : {};
+      const resultItems: HistoryResultItem[] = [];
+      for (const entry of downloaded) {
+        const extra = await this.collectArtifacts(entry.path);
+        resultItems.push({
+          path: entry.path,
+          filename: extractFileName(entry.path) ?? "",
+          preview_url: entry.previewUrl,
+          thumbnail: extra.thumbnail ?? null,
+          sha256: extra.resultSha256 ?? null,
+        });
+      }
+      const first = resultItems[0];
+      const resultPaths = resultItems.map((item) => item.path);
       await this.deps.history.updateTask(taskId, "succeeded", {
-        resultPath: firstFile,
-        previewUrl,
-        ...extra,
+        resultPath: first.path,
+        previewUrl: first.preview_url ?? previewUrl,
+        ...(first.thumbnail ? { thumbnail: first.thumbnail } : {}),
+        ...(first.sha256 ? { resultSha256: first.sha256 } : {}),
+        ...(resultItems.length > 1 ? { resultItems } : {}),
         ...(spec.clearFailureOnSuccess ? { clearFailure: true } : {}),
       });
-      return { ok: true, resultPath: firstFile, previewUrl, reused: reusedAny && downloaded.length === results.length };
+      return {
+        ok: true,
+        resultPath: first.path,
+        resultPaths,
+        resultItems,
+        previewUrl: first.preview_url ?? previewUrl,
+        reused: reusedAny && downloaded.length === results.length,
+      };
     }
     await this.deps.history.updateTask(taskId, "failed", { failureReason: "Download failed" });
     return { ok: false, reason: "Download failed", failureReason: "Download Failed" };
@@ -646,7 +720,7 @@ export class TaskScheduler {
   ) {
     const outcome = await this.downloadResults(spec, taskId, data);
     if (outcome.ok) {
-      emit({ type: "succeeded", resultPath: outcome.resultPath });
+      emit({ type: "succeeded", resultPath: outcome.resultPath, resultPaths: outcome.resultPaths });
     } else {
       emit({ type: "failed", reason: outcome.reason, failureReason: outcome.failureReason });
     }
