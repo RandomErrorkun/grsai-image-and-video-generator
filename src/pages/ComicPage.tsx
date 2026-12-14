@@ -30,7 +30,7 @@ import { platform } from "../platform";
 import { runAsync } from "../platform/async";
 import { cfg } from "../state/config";
 import { subscribePoseTransfer } from "../state/poseTransfer";
-import { apiSettings, comicProjects, localFiles } from "../state/services";
+import { apiSettings, comicProjects, localFiles, readHttpTimeouts } from "../state/services";
 import { comicTasks } from "../state/taskLists";
 import {
   COMIC_ASPECT_RATIOS,
@@ -339,6 +339,7 @@ export default function ComicPage() {
     setPlanning(true);
     setPlanStatus(t("comic.planning"));
     try {
+      const timeouts = readHttpTimeouts();
       const result = await planComic(
         {
           settings: apiSettings(),
@@ -346,6 +347,10 @@ export default function ComicPage() {
           language: normalizeLanguage(cfg.get("language", "en")),
           sendChat: (request) => platform.http.request(request),
           customChat: customChatFromConfig(),
+          timeouts: {
+            connectTimeoutSecs: timeouts.connectTimeoutSecs,
+            readTimeoutSecs: timeouts.chatTimeoutSecs,
+          },
         },
         {
           storyModel,

@@ -60,7 +60,11 @@ export interface HttpApi {
   /** 发出请求，拿到响应文本。网络问题用 HttpOutcome 表达，不抛错。 */
   request(request: HttpRequest): Promise<HttpOutcome>;
   /** 下载到 destPath，经过完整性校验后原子落盘。 */
-  download(url: string, destPath: string): Promise<HttpOutcome>;
+  download(
+    url: string,
+    destPath: string,
+    timeouts?: { connectTimeoutSecs?: number; readTimeoutSecs?: number },
+  ): Promise<HttpOutcome>;
   /** 可选：发轻量 HEAD 请求读取远端显式 SHA-256 校验头；不支持或失败返回 null。 */
   probeRemoteSha256?(url: string): Promise<string | null>;
   /** 同步全局代理配置到底层 HTTP 客户端并重置连接池。 */
@@ -159,19 +163,35 @@ export interface PosePlatformApi {
   scanPosesDir(root: string): Promise<PoseDirScanResult>;
 }
 
-/** 图像等比缩放（Lanczos3）结果。 */
+/** 上传参考图缩放/转码压缩选项。 */
+export interface UploadImageEncodeOptions {
+  opaqueFormat: string;
+  transparentFormat: string;
+  jpegQuality: number;
+  webpQuality: number;
+  compressThresholdBytes: number;
+}
+
+/** 图像等比缩放（Lanczos3）与转码压缩结果（直接携带 dataUri，避免 IPC 传输巨型 byte 数组）。 */
 export interface ResizedImageResult {
   path: string;
-  bytes: Uint8Array;
+  dataUri: string;
   mime: string;
+  byteLen: number;
   width: number;
   height: number;
   resized: boolean;
+  reencoded: boolean;
 }
 
-/** 本地图像处理能力（高质量 Lanczos3 缩放，不改原图、不入历史；saveToInput=false 时纯内存处理不落盘）。 */
+/** 本地图像处理能力（高质量 Lanczos3 缩放 + 格式转码，不改原图、不入历史；saveToInput=false 时纯内存处理不落盘）。 */
 export interface ImageProcApi {
-  resizeForUpload(path: string, maxEdge: number, saveToInput?: boolean): Promise<ResizedImageResult>;
+  resizeForUpload(
+    path: string,
+    maxEdge: number,
+    saveToInput?: boolean,
+    options?: UploadImageEncodeOptions,
+  ): Promise<ResizedImageResult>;
 }
 
 export type LocalModelVerifyStatus = "missing" | "verified" | "unverified" | "hash_mismatch";

@@ -9,11 +9,15 @@ import {
   accentPaletteHasSearch,
   clampDecimalToRange,
   clampToRange,
+  compressThresholdToBytes,
   detectAccentPalette,
   effectiveGpuDeviceId,
   extractionRuntimeChanged,
   filterAccentSwatches,
   getAccentPaletteEntries,
+  normalizeCompressThresholdUnit,
+  normalizeOpaqueFormat,
+  normalizeTransparentFormat,
   parseDecimalInput,
   parseDigits,
   readFontFamily,
@@ -149,9 +153,21 @@ describe("readSettings", () => {
       pose_label_area_ratio: DEFAULT_CONFIG.pose_label_area_ratio,
       image_resize_upload_max_edge: DEFAULT_CONFIG.image_resize_upload_max_edge,
       image_resize_on_upload: DEFAULT_CONFIG.image_resize_on_upload,
+      image_upload_opaque_format: DEFAULT_CONFIG.image_upload_opaque_format,
+      image_upload_transparent_format: DEFAULT_CONFIG.image_upload_transparent_format,
+      image_upload_jpeg_quality: DEFAULT_CONFIG.image_upload_jpeg_quality,
+      image_upload_webp_quality: DEFAULT_CONFIG.image_upload_webp_quality,
+      image_upload_compress_threshold_value: DEFAULT_CONFIG.image_upload_compress_threshold_value,
+      image_upload_compress_threshold_unit: DEFAULT_CONFIG.image_upload_compress_threshold_unit,
       image_resize_extract_max_edge: DEFAULT_CONFIG.image_resize_extract_max_edge,
       image_resize_on_extract: DEFAULT_CONFIG.image_resize_on_extract,
       image_resize_save_to_input: DEFAULT_CONFIG.image_resize_save_to_input,
+      timeout_connect_secs: DEFAULT_CONFIG.timeout_connect_secs,
+      timeout_submit_secs: DEFAULT_CONFIG.timeout_submit_secs,
+      timeout_result_secs: DEFAULT_CONFIG.timeout_result_secs,
+      timeout_download_secs: DEFAULT_CONFIG.timeout_download_secs,
+      timeout_chat_secs: DEFAULT_CONFIG.timeout_chat_secs,
+      timeout_site_secs: DEFAULT_CONFIG.timeout_site_secs,
       proxy_enabled: DEFAULT_CONFIG.proxy_enabled,
       proxy_all: DEFAULT_CONFIG.proxy_all,
       proxy_for_grsai_api: DEFAULT_CONFIG.proxy_for_grsai_api,
@@ -247,9 +263,21 @@ describe("settingsToSave", () => {
     pose_label_area_ratio: 0,
     image_resize_upload_max_edge: 99999,
     image_resize_on_upload: false,
+    image_upload_opaque_format: "webp",
+    image_upload_transparent_format: "webp",
+    image_upload_jpeg_quality: 120,
+    image_upload_webp_quality: 0,
+    image_upload_compress_threshold_value: 2.5,
+    image_upload_compress_threshold_unit: "KB",
     image_resize_extract_max_edge: 100,
     image_resize_on_extract: true,
     image_resize_save_to_input: true,
+    timeout_connect_secs: 999,
+    timeout_submit_secs: 1,
+    timeout_result_secs: 500,
+    timeout_download_secs: 10,
+    timeout_chat_secs: 900,
+    timeout_site_secs: 2,
     proxy_enabled: true,
     proxy_all: false,
     proxy_for_grsai_api: true,
@@ -298,9 +326,21 @@ describe("settingsToSave", () => {
       pose_label_area_ratio: 0.0001,
       image_resize_upload_max_edge: 16384,
       image_resize_on_upload: false,
+      image_upload_opaque_format: "webp",
+      image_upload_transparent_format: "webp",
+      image_upload_jpeg_quality: 100,
+      image_upload_webp_quality: 1,
+      image_upload_compress_threshold_value: 2.5,
+      image_upload_compress_threshold_unit: "KB",
       image_resize_extract_max_edge: 256,
       image_resize_on_extract: true,
       image_resize_save_to_input: true,
+      timeout_connect_secs: 180,
+      timeout_submit_secs: 15,
+      timeout_result_secs: 180,
+      timeout_download_secs: 15,
+      timeout_chat_secs: 600,
+      timeout_site_secs: 5,
       proxy_enabled: true,
       proxy_all: false,
       proxy_for_grsai_api: true,
@@ -391,5 +431,25 @@ describe("accent palettes", () => {
       paletteId: "classic",
       match: null,
     });
+  });
+});
+
+describe("upload image format & threshold helpers", () => {
+  it("normalizes opaque/transparent formats and threshold units with safe fallbacks", () => {
+    expect(normalizeOpaqueFormat("jpg")).toBe("jpeg");
+    expect(normalizeOpaqueFormat("WEBP")).toBe("webp");
+    expect(normalizeOpaqueFormat("invalid")).toBe("webp");
+
+    expect(normalizeTransparentFormat("webp")).toBe("webp");
+    expect(normalizeTransparentFormat("original")).toBe("original");
+    expect(normalizeTransparentFormat("unknown")).toBe("webp");
+
+    expect(normalizeCompressThresholdUnit("kb")).toBe("KB");
+    expect(normalizeCompressThresholdUnit("mb")).toBe("MB");
+    expect(normalizeCompressThresholdUnit("GB")).toBe("MB");
+
+    expect(compressThresholdToBytes(0, "MB")).toBe(0);
+    expect(compressThresholdToBytes(512, "KB")).toBe(512 * 1024);
+    expect(compressThresholdToBytes(1.5, "MB")).toBe(Math.round(1.5 * 1024 * 1024));
   });
 });

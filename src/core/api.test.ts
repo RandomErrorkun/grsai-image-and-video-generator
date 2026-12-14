@@ -150,5 +150,18 @@ describe("optional upload image resizing", () => {
 
     const untouched = await convertPathsToDataUris(["C:\\big.png"], "image", files, null);
     expect(untouched).toEqual(["data:image/png;base64,AQID"]);
+
+    // Rust 侧直接返回 dataUri 时应原样使用，不重复做 base64
+    const directUri = await convertPathsToDataUris(
+      ["C:\\big.png"],
+      "image",
+      {
+        isFile: async () => true,
+        read: async () => new Uint8Array([1, 2, 3]),
+        readImage: async () => ({ dataUri: "data:image/webp;base64,UklGRg==", mime: "image/webp" }),
+      },
+      2048,
+    );
+    expect(directUri).toEqual(["data:image/webp;base64,UklGRg=="]);
   });
 });

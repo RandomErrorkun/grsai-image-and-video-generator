@@ -408,11 +408,12 @@ export const browserPlatform: Platform = {
     async resizeForUpload(path: string, maxEdge: number): Promise<ResizedImageResult> {
       const bytes = await fs.read(path);
       const mime = mimeForPath(path);
+      const dataUri = `data:${mime};base64,${bytesToBase64(bytes)}`;
       const ext = paths.splitExt(path)[1].replace(/^\./, "").toLowerCase();
       if (maxEdge <= 0 || ext === "gif" || ext === "svg") {
-        return { path, bytes, mime, width: 0, height: 0, resized: false };
+        return { path, dataUri, mime, byteLen: bytes.length, width: 0, height: 0, resized: false, reencoded: false };
       }
-      return { path, bytes, mime, width: 0, height: 0, resized: false };
+      return { path, dataUri, mime, byteLen: bytes.length, width: 0, height: 0, resized: false, reencoded: false };
     },
   },
 

@@ -6,7 +6,7 @@
  * 内置并发防重入锁与冷却时间（默认 15 秒）；启动自动抓取或用户修改官网地址保存时可传 force: true 跳过冷却。
  */
 import { useSyncExternalStore } from "react";
-import type { HttpOutcome, HttpRequest } from "../core/api";
+import type { HttpOutcome, HttpRequest, HttpTimeouts } from "../core/api";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   buildModelsPageRequest,
@@ -14,6 +14,7 @@ import {
   type ModelAvailabilityEntry,
   type ModelAvailabilitySnapshot,
 } from "../core/modelAvailability";
+import { TIMEOUT_CONNECT_RANGE, TIMEOUT_SITE_RANGE, clampToRange, readNumber } from "../pages/settingsView";
 import { platform } from "../platform";
 import { cfg } from "./config";
 
@@ -36,6 +37,7 @@ export interface RefreshOptions {
 export interface ModelAvailabilityStoreDeps {
   request(request: HttpRequest): Promise<HttpOutcome>;
   siteUrl?(): string;
+  timeouts?(): HttpTimeouts;
   now?(): number;
   cooldownMs?: number;
 }
@@ -84,7 +86,7 @@ export function createModelAvailabilityStore(deps: ModelAvailabilityStoreDeps): 
     emit({ ...snapshot, loading: true });
     const run = (async (): Promise<RefreshAvailabilityOutcome> => {
       try {
-        const outcome = await deps.request(buildModelsPageRequest(siteUrl));
+        const outcome = await deps.request(buildModelsPageRequest(siteUrl, deps.timeouts?.()));
         if (seq !== requestSeq) return { kind: "in_flight" };
         if (outcome.outcome !== "responded") {
           emit({ ...snapshot, loading: false });
@@ -140,6 +142,16 @@ export function createModelAvailabilityStore(deps: ModelAvailabilityStoreDeps): 
 export const modelAvailability = createModelAvailabilityStore({
   request: (request) => platform.http.request(request),
   siteUrl: () => String(cfg.get("grsai_site_url", DEFAULT_CONFIG.grsai_site_url) || DEFAULT_CONFIG.grsai_site_url),
+  timeouts: () => ({
+    connectTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_connect_secs", DEFAULT_CONFIG.timeout_connect_secs), DEFAULT_CONFIG.timeout_connect_secs),
+      TIMEOUT_CONNECT_RANGE,
+    ),
+    readTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_site_secs", DEFAULT_CONFIG.timeout_site_secs), DEFAULT_CONFIG.timeout_site_secs),
+      TIMEOUT_SITE_RANGE,
+    ),
+  }),
 });
 
 export function useModelAvailability(): ModelAvailabilitySnapshot {

@@ -7,11 +7,98 @@ import { DEFAULT_CONFIG } from "../core/config";
 import { createHistoryStore, HISTORY_DB_FILE, type HistoryStore, type HistoryTask } from "../core/history";
 import { TaskScheduler } from "../core/tasks";
 import { buildEffectivePricingMap, calculateTaskUsage } from "../core/usageStats";
+import {
+  IMAGE_QUALITY_RANGE,
+  TIMEOUT_CHAT_RANGE,
+  TIMEOUT_CONNECT_RANGE,
+  TIMEOUT_DOWNLOAD_RANGE,
+  TIMEOUT_RESULT_RANGE,
+  TIMEOUT_SITE_RANGE,
+  TIMEOUT_SUBMIT_RANGE,
+  clampToRange,
+  compressThresholdToBytes,
+  normalizeCompressThresholdUnit,
+  normalizeOpaqueFormat,
+  normalizeTransparentFormat,
+  readNumber,
+} from "../pages/settingsView";
 import { platform } from "../platform";
 import { diag } from "../platform/diagnostics";
+import type { UploadImageEncodeOptions } from "../platform/types";
 import { cfg } from "./config";
 import { modelAvailability } from "./modelAvailability";
 import { computeResultArtifacts } from "./thumbnail";
+
+export interface EffectiveHttpTimeouts {
+  connectTimeoutSecs: number;
+  submitTimeoutSecs: number;
+  resultTimeoutSecs: number;
+  downloadTimeoutSecs: number;
+  chatTimeoutSecs: number;
+  siteTimeoutSecs: number;
+}
+
+/** 读取当前生效的各项网络超时时间（秒），保存设置后立刻生效。 */
+export function readHttpTimeouts(): EffectiveHttpTimeouts {
+  return {
+    connectTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_connect_secs", DEFAULT_CONFIG.timeout_connect_secs), DEFAULT_CONFIG.timeout_connect_secs),
+      TIMEOUT_CONNECT_RANGE,
+    ),
+    submitTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_submit_secs", DEFAULT_CONFIG.timeout_submit_secs), DEFAULT_CONFIG.timeout_submit_secs),
+      TIMEOUT_SUBMIT_RANGE,
+    ),
+    resultTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_result_secs", DEFAULT_CONFIG.timeout_result_secs), DEFAULT_CONFIG.timeout_result_secs),
+      TIMEOUT_RESULT_RANGE,
+    ),
+    downloadTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_download_secs", DEFAULT_CONFIG.timeout_download_secs), DEFAULT_CONFIG.timeout_download_secs),
+      TIMEOUT_DOWNLOAD_RANGE,
+    ),
+    chatTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_chat_secs", DEFAULT_CONFIG.timeout_chat_secs), DEFAULT_CONFIG.timeout_chat_secs),
+      TIMEOUT_CHAT_RANGE,
+    ),
+    siteTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_site_secs", DEFAULT_CONFIG.timeout_site_secs), DEFAULT_CONFIG.timeout_site_secs),
+      TIMEOUT_SITE_RANGE,
+    ),
+  };
+}
+
+/** 读取当前生效的上传参考图格式/画质/体积阈值选项。 */
+export function readUploadEncodeOptions(): UploadImageEncodeOptions {
+  const opaqueFormat = normalizeOpaqueFormat(
+    cfg.get("image_upload_opaque_format", DEFAULT_CONFIG.image_upload_opaque_format),
+  );
+  const transparentFormat = normalizeTransparentFormat(
+    cfg.get("image_upload_transparent_format", DEFAULT_CONFIG.image_upload_transparent_format),
+  );
+  const jpegQuality = clampToRange(
+    readNumber(cfg.get("image_upload_jpeg_quality", DEFAULT_CONFIG.image_upload_jpeg_quality), DEFAULT_CONFIG.image_upload_jpeg_quality),
+    IMAGE_QUALITY_RANGE,
+  );
+  const webpQuality = clampToRange(
+    readNumber(cfg.get("image_upload_webp_quality", DEFAULT_CONFIG.image_upload_webp_quality), DEFAULT_CONFIG.image_upload_webp_quality),
+    IMAGE_QUALITY_RANGE,
+  );
+  const thresholdValue = readNumber(
+    cfg.get("image_upload_compress_threshold_value", DEFAULT_CONFIG.image_upload_compress_threshold_value),
+    DEFAULT_CONFIG.image_upload_compress_threshold_value,
+  );
+  const thresholdUnit = normalizeCompressThresholdUnit(
+    cfg.get("image_upload_compress_threshold_unit", DEFAULT_CONFIG.image_upload_compress_threshold_unit),
+  );
+  return {
+    opaqueFormat,
+    transparentFormat,
+    jpegQuality,
+    webpQuality,
+    compressThresholdBytes: compressThresholdToBytes(thresholdValue, thresholdUnit),
+  };
+}
 
 export function apiSettings(): ApiSettings {
   return { apiBaseUrl: cfg.get("api_base_url", DEFAULT_API_BASE_URL), apiKey: cfg.get("api_key", "") };
@@ -28,6 +115,22 @@ function submitConcurrency(): number {
   return Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : 1;
 }
 
+/** 短时上传编码结果缓存（仅用于同一批并行任务共享参考图编码，避免重复 Lanczos3 与转码）。 */
+const UPLOAD_ENCODE_CACHE_TTL_MS = 4000;
+const UPLOAD_ENCODE_CACHE_MAX = 24;
+const uploadEncodeCache = new Map<string, { expiresAt: number; promise: Promise<{ dataUri: string; mime: string } | null> }>();
+
+function pruneUploadEncodeCache(now: number): void {
+  for (const [key, entry] of uploadEncodeCache.entries()) {
+    if (entry.expiresAt <= now) uploadEncodeCache.delete(key);
+  }
+  while (uploadEncodeCache.size >= UPLOAD_ENCODE_CACHE_MAX) {
+    const oldest = uploadEncodeCache.keys().next().value;
+    if (oldest === undefined) break;
+    uploadEncodeCache.delete(oldest);
+  }
+}
+
 export const localFiles: LocalFiles = {
   isFile: (path) => platform.fs.isFile(path),
   read: async (path) => {
@@ -40,9 +143,24 @@ export const localFiles: LocalFiles = {
   readImage: async (path, maxEdge) => {
     try {
       if (typeof maxEdge === "number" && Number.isFinite(maxEdge) && maxEdge > 0) {
+        const edge = Math.trunc(maxEdge);
         const saveToInput = cfg.get("image_resize_save_to_input", DEFAULT_CONFIG.image_resize_save_to_input) === true;
-        const res = await platform.imageProc.resizeForUpload(path, Math.trunc(maxEdge), saveToInput);
-        return { bytes: res.bytes, mime: res.mime };
+        const options = readUploadEncodeOptions();
+        const cacheKey = `${path}|${edge}|${saveToInput ? 1 : 0}|${options.opaqueFormat}|${options.transparentFormat}|${options.jpegQuality}|${options.webpQuality}|${options.compressThresholdBytes}`;
+        const now = Date.now();
+        const cached = uploadEncodeCache.get(cacheKey);
+        if (cached && cached.expiresAt > now) {
+          return await cached.promise;
+        }
+        pruneUploadEncodeCache(now);
+        const work = platform.imageProc
+          .resizeForUpload(path, edge, saveToInput, options)
+          .then((res) => ({ dataUri: res.dataUri, mime: res.mime }))
+          .catch(() => null);
+        uploadEncodeCache.set(cacheKey, { expiresAt: now + UPLOAD_ENCODE_CACHE_TTL_MS, promise: work });
+        const result = await work;
+        if (!result) uploadEncodeCache.delete(cacheKey);
+        return result;
       }
       return null;
     } catch {
@@ -145,11 +263,17 @@ let scheduler: TaskScheduler | null = null;
 export function taskScheduler(): TaskScheduler {
   scheduler ??= new TaskScheduler(
     {
-      settings: () => ({
-        apiBaseUrl: cfg.get("api_base_url", DEFAULT_API_BASE_URL),
-        apiKey: cfg.get("api_key", ""),
-        outputFolder: resolveOutputFolder(cfg.get("output_folder", "./output")),
-      }),
+      settings: () => {
+        const timeouts = readHttpTimeouts();
+        return {
+          apiBaseUrl: cfg.get("api_base_url", DEFAULT_API_BASE_URL),
+          apiKey: cfg.get("api_key", ""),
+          outputFolder: resolveOutputFolder(cfg.get("output_folder", "./output")),
+          connectTimeoutSecs: timeouts.connectTimeoutSecs,
+          submitTimeoutSecs: timeouts.submitTimeoutSecs,
+          resultTimeoutSecs: timeouts.resultTimeoutSecs,
+        };
+      },
       files: {
         ...localFiles,
         exists: (path) => platform.fs.exists(path),
@@ -176,7 +300,13 @@ export function taskScheduler(): TaskScheduler {
       http: {
         submit: (request) => platform.http.request(request),
         query: (request) => platform.http.request(request),
-        download: (url, destPath) => platform.http.download(url, destPath),
+        download: (url, destPath) => {
+          const timeouts = readHttpTimeouts();
+          return platform.http.download(url, destPath, {
+            connectTimeoutSecs: timeouts.connectTimeoutSecs,
+            readTimeoutSecs: timeouts.downloadTimeoutSecs,
+          });
+        },
       },
       artifacts: computeResultArtifacts,
       // 调度器只在轮询出错和下载出错时写日志，实机测试时要能在日志文件里看到

@@ -25,11 +25,18 @@ export const GENERATE_PATH = "/v1/api/generate";
 export const RESULT_PATH = "/v1/api/result";
 export const CHAT_COMPLETIONS_PATH = "/v1/chat/completions";
 
-/** 各请求的超时秒数，与源项目一致。 */
-export const SUBMIT_TIMEOUT_SECS = 60;
+/** 各请求的默认超时秒数（可在设置页「超时时间」子页调整）。 */
+export const CONNECT_TIMEOUT_SECS = 30;
+export const SUBMIT_TIMEOUT_SECS = 180;
 export const RESULT_TIMEOUT_SECS = 30;
 export const CHAT_TIMEOUT_SECS = 120;
 export const DOWNLOAD_TIMEOUT_SECS = 120;
+export const SITE_TIMEOUT_SECS = 25;
+
+export interface HttpTimeouts {
+  connectTimeoutSecs?: number;
+  readTimeoutSecs?: number;
+}
 
 /** 源项目里同样按旧名处理的两个对话模型名。 */
 const LEGACY_COMPLETION_MODELS: ReadonlySet<string> = new Set(["sora-2", "veo3.1-fast-1080p"]);
@@ -266,13 +273,22 @@ export function bytesToDataUri(bytes: Uint8Array, filePath: string, mediaKind: s
   return `data:${mediaKind}/${mime};base64,${bytesToBase64(bytes)}`;
 }
 
+export type ReadImageResult =
+  | { dataUri: string; mime?: string }
+  | { bytes: Uint8Array; mime: string };
+
 export interface LocalFiles {
   /** 路径是否指向一个本地文件。不是文件的路径按地址原样透传。 */
   isFile(path: string): Promise<boolean>;
   /** 读取本地文件；读不了返回 null，这一项就被丢弃。 */
   read(path: string): Promise<Uint8Array | null>;
-  /** 可选：读取并按需 Lanczos3 等比缩小本地图片（仅对 image 生效，不修改原文件）。 */
-  readImage?(path: string, maxEdge?: number | null): Promise<{ bytes: Uint8Array; mime: string } | null>;
+  /** 可选：读取并按需 Lanczos3 等比缩小/转码本地图片（仅对 image 生效，不修改原文件）。 */
+  readImage?(path: string, maxEdge?: number | null): Promise<ReadImageResult | null>;
+}
+
+function processedImageToDataUri(processed: ReadImageResult): string {
+  if ("dataUri" in processed) return processed.dataUri;
+  return `data:${processed.mime};base64,${bytesToBase64(processed.bytes)}`;
 }
 
 /**
@@ -299,7 +315,7 @@ export async function convertPathsToDataUris(
     if (effectiveMaxEdge !== null && files.readImage) {
       const processed = await files.readImage(path, effectiveMaxEdge);
       if (processed) {
-        converted.push(`data:${processed.mime};base64,${bytesToBase64(processed.bytes)}`);
+        converted.push(processedImageToDataUri(processed));
         continue;
       }
     }
@@ -332,7 +348,7 @@ export async function normalizeChatMessages(
     if (typeof url !== "string" || !(await files.isFile(url))) return null;
     if (effectiveMaxEdge !== null && files.readImage) {
       const processed = await files.readImage(url, effectiveMaxEdge);
-      if (processed) return `data:${processed.mime};base64,${bytesToBase64(processed.bytes)}`;
+      if (processed) return processedImageToDataUri(processed);
     }
     const bytes = await files.read(url);
     return bytes ? bytesToDataUri(bytes, url, "image") : null;
@@ -377,7 +393,11 @@ export async function normalizeChatMessages(
 }
 
 /** /v1/api/generate 的完整提交请求。 */
-export function buildSubmitRequest(params: GenerateParams, settings: ApiSettings): HttpRequest {
+export function buildSubmitRequest(
+  params: GenerateParams,
+  settings: ApiSettings,
+  timeouts?: HttpTimeouts,
+): HttpRequest {
   const payload = buildGeneratePayload(params);
   if (payload === null) throw new Error(`Unknown model: ${pyStr(normalizeLegacyModel(params.model))}`);
   const body: Record<string, unknown> = { ...payload, replyType: "async" };
@@ -386,21 +406,25 @@ export function buildSubmitRequest(params: GenerateParams, settings: ApiSettings
     url: `${baseUrl(settings)}${GENERATE_PATH}`,
     headers: jsonHeaders(settings.apiKey),
     body: JSON.stringify(body),
-    connectTimeoutSecs: SUBMIT_TIMEOUT_SECS,
-    readTimeoutSecs: SUBMIT_TIMEOUT_SECS,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? CONNECT_TIMEOUT_SECS,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? SUBMIT_TIMEOUT_SECS,
     proxyScope: "grsai_api",
   };
 }
 
 /** 查询任务结果的请求。 */
-export function buildResultRequest(taskId: string, settings: ApiSettings): HttpRequest {
+export function buildResultRequest(
+  taskId: string,
+  settings: ApiSettings,
+  timeouts?: HttpTimeouts,
+): HttpRequest {
   const query = new URLSearchParams({ id: taskId }).toString();
   return {
     method: "GET",
     url: `${baseUrl(settings)}${RESULT_PATH}?${query}`,
     headers: bearerHeaders(settings.apiKey),
-    connectTimeoutSecs: RESULT_TIMEOUT_SECS,
-    readTimeoutSecs: RESULT_TIMEOUT_SECS,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? CONNECT_TIMEOUT_SECS,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? RESULT_TIMEOUT_SECS,
     proxyScope: "grsai_api",
   };
 }
@@ -411,6 +435,7 @@ export function buildChatRequest(
   messages: readonly unknown[],
   options: { stream?: boolean; temperature?: number | null },
   settings: ApiSettings,
+  timeouts?: HttpTimeouts,
 ): HttpRequest {
   const payload: Record<string, unknown> = { model, stream: options.stream ?? false, messages };
   if (options.temperature !== null && options.temperature !== undefined) {
@@ -421,8 +446,8 @@ export function buildChatRequest(
     url: `${baseUrl(settings)}${CHAT_COMPLETIONS_PATH}`,
     headers: jsonHeaders(settings.apiKey),
     body: JSON.stringify(payload),
-    connectTimeoutSecs: CHAT_TIMEOUT_SECS,
-    readTimeoutSecs: CHAT_TIMEOUT_SECS,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? CONNECT_TIMEOUT_SECS,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? CHAT_TIMEOUT_SECS,
     proxyScope: "grsai_api",
   };
 }
@@ -441,6 +466,7 @@ export async function prepareSubmission(
   params: GenerateParams,
   settings: ApiSettings,
   files: LocalFiles,
+  timeouts?: HttpTimeouts,
 ): Promise<PreparedSubmission | { error: string }> {
   const normalized = { ...params, model: normalizeLegacyModel(params.model) as string };
   const singleFrame = async (frame: string | null | undefined): Promise<string | undefined> =>
@@ -461,7 +487,7 @@ export async function prepareSubmission(
     refVideos,
   };
   try {
-    return { params: prepared, request: buildSubmitRequest(prepared, settings) };
+    return { params: prepared, request: buildSubmitRequest(prepared, settings, timeouts) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }

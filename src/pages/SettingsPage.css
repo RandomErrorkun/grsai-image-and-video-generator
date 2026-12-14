@@ -120,6 +120,20 @@
   width: 300px;
 }
 
+.settings-threshold-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-threshold-control__input {
+  width: 110px;
+}
+
+.settings-threshold-control__unit {
+  width: 102px;
+}
+
 /* 滑块卡片：数值在左，隔 10 像素是滑块。滑块占页面宽度的 60%、至少 100，与源项目的 resizeEvent 一致；
    窄窗口放不下时可以先让出一些，文字列保住 160 宽 */
 .settings-slider {

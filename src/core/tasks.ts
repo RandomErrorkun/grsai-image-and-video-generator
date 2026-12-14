@@ -86,7 +86,14 @@ export type DownloadResultsOutcome =
 
 export interface TaskDeps {
   /** 每次用到时才读，设置改了立刻生效。 */
-  settings(): { apiBaseUrl: unknown; apiKey: unknown; outputFolder: unknown };
+  settings(): {
+    apiBaseUrl: unknown;
+    apiKey: unknown;
+    outputFolder: unknown;
+    connectTimeoutSecs?: number;
+    submitTimeoutSecs?: number;
+    resultTimeoutSecs?: number;
+  };
   files: LocalFiles & {
     exists(path: string): Promise<boolean>;
     makeDirs(path: string): Promise<void>;
@@ -143,6 +150,56 @@ class TaskCancelled extends Error {
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : pyStr(error);
+
+function formatApiTextField(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    const nested = [obj.message, obj.msg, obj.detail, obj.error, obj.reason, obj.text, obj.content]
+      .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+      .map((v) => v.trim());
+    if (nested.length > 0) return [...new Set(nested)].join("\n");
+  }
+  return pyStr(value).trim();
+}
+
+/**
+ * 从 /v1/api/result 返回的数据对象中提取所有可供排查提示词的文本说明：
+ * 涵盖 error / error_message / msg / message / detail / reason / text / content，
+ * 以及 results 条目中可能附带的拒绝说明文字（例如模型拒绝出图时返回的纯文本回复）。
+ */
+export function extractApiErrorMessage(data: Record<string, unknown>, failureReason?: string): string {
+  const parts: string[] = [];
+  const pushUnique = (text: string) => {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    if (parts.includes(cleaned)) return;
+    parts.push(cleaned);
+  };
+
+  for (const key of ["error", "error_message", "errorMessage", "msg", "message", "detail", "reason", "text", "content"]) {
+    if (key in data) {
+      const formatted = formatApiTextField(data[key]);
+      if (formatted && formatted !== failureReason) pushUnique(formatted);
+    }
+  }
+
+  if (Array.isArray(data.results)) {
+    for (const item of data.results) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      for (const key of ["content", "text", "error", "message", "msg", "reason"]) {
+        if (key in entry) {
+          const formatted = formatApiTextField(entry[key]);
+          if (formatted && formatted !== failureReason) pushUnique(formatted);
+        }
+      }
+    }
+  }
+
+  return parts.join("\n");
+}
 
 /** 按地址后缀认扩展名（问号后的部分不算），认不出用 defaultExt。 */
 export function extensionForUrl(url: unknown, defaultExt: string): string {
@@ -303,7 +360,13 @@ export class TaskScheduler {
   async probeOnce(taskId: string): Promise<TaskProbeResult> {
     let outcome: HttpOutcome;
     try {
-      outcome = await this.deps.http.query(buildResultRequest(taskId, this.deps.settings()));
+      const cfgSettings = this.deps.settings();
+      outcome = await this.deps.http.query(
+        buildResultRequest(taskId, cfgSettings, {
+          connectTimeoutSecs: cfgSettings.connectTimeoutSecs,
+          readTimeoutSecs: cfgSettings.resultTimeoutSecs,
+        }),
+      );
     } catch (error) {
       return { kind: "network_error", message: errorText(error) };
     }
@@ -335,8 +398,7 @@ export class TaskScheduler {
         : status === "violation"
           ? "violation"
           : "Unknown";
-      const rawError = "error" in data ? data.error : "";
-      const errorMessage = rawError ? pyStr(rawError) : "";
+      const errorMessage = extractApiErrorMessage(data, failureReason);
       return { kind: "failed", progress, status, failureReason, errorMessage };
     }
     return { kind: "running", progress, status: pyStr(status) };
@@ -387,7 +449,11 @@ export class TaskScheduler {
         const gateResult = await this.gate.run(async () => {
           if (token.stopped) throw new TaskCancelled();
           emit({ type: "submitting" });
-          const prepared = await prepareSubmission(spec, this.deps.settings(), this.deps.files);
+          const cfgSettings = this.deps.settings();
+          const prepared = await prepareSubmission(spec, cfgSettings, this.deps.files, {
+            connectTimeoutSecs: cfgSettings.connectTimeoutSecs,
+            readTimeoutSecs: cfgSettings.submitTimeoutSecs,
+          });
           if (token.stopped) throw new TaskCancelled();
           if ("error" in prepared) return { kind: "prep_error" as const, error: prepared.error };
           const outcome = await this.deps.http.submit(prepared.request);
@@ -556,8 +622,16 @@ export class TaskScheduler {
   ): Promise<DownloadResultsOutcome> {
     const results = data.results ?? [];
     if (!Array.isArray(results) || results.length === 0) {
-      await this.deps.history.updateTask(taskId, "failed", { failureReason: "No results found" });
-      return { ok: false, reason: "No results found", failureReason: "No Results" };
+      const apiText = extractApiErrorMessage(data);
+      await this.deps.history.updateTask(taskId, "failed", {
+        failureReason: "No results found",
+        ...(apiText ? { errorMessage: apiText } : {}),
+      });
+      return {
+        ok: false,
+        reason: apiText ? `No results found: ${apiText}` : "No results found",
+        failureReason: "No Results",
+      };
     }
 
     const firstEntry = results[0];
@@ -697,8 +771,16 @@ export class TaskScheduler {
         reused: reusedAny && downloaded.length === results.length,
       };
     }
-    await this.deps.history.updateTask(taskId, "failed", { failureReason: "Download failed" });
-    return { ok: false, reason: "Download failed", failureReason: "Download Failed" };
+    const apiText = extractApiErrorMessage(data);
+    await this.deps.history.updateTask(taskId, "failed", {
+      failureReason: "Download failed",
+      ...(apiText ? { errorMessage: apiText } : {}),
+    });
+    return {
+      ok: false,
+      reason: apiText ? `Download failed: ${apiText}` : "Download failed",
+      failureReason: "Download Failed",
+    };
   }
 
   private async collectArtifacts(

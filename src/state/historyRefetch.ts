@@ -26,7 +26,7 @@ import {
   type TaskSpec,
 } from "../core/tasks";
 import { platform } from "../platform";
-import { notifyHistoryChanged, openHistory, syncTaskToUsageLedger, taskScheduler } from "./services";
+import { notifyHistoryChanged, openHistory, readHttpTimeouts, syncTaskToUsageLedger, taskScheduler } from "./services";
 import { isTaskIdActive, resumeHistoryTask } from "./taskLists";
 import { computeResultArtifacts, type ResultArtifacts } from "./thumbnail";
 
@@ -739,7 +739,13 @@ export const historyRefetcher = createHistoryRefetcher({
       }),
   probeOnce: (taskId) => taskScheduler().probeOnce(taskId),
   downloadResults: (spec, taskId, data) => taskScheduler().downloadResults(spec, taskId, data),
-  downloadFile: (url, destPath) => platform.http.download(url, destPath),
+  downloadFile: (url, destPath) => {
+    const timeouts = readHttpTimeouts();
+    return platform.http.download(url, destPath, {
+      connectTimeoutSecs: timeouts.connectTimeoutSecs,
+      readTimeoutSecs: timeouts.downloadTimeoutSecs,
+    });
+  },
   probeRemoteSha256: (url) =>
     platform.http.probeRemoteSha256 ? platform.http.probeRemoteSha256(url) : Promise.resolve(null),
   isActive: (taskId) => isTaskIdActive(taskId),

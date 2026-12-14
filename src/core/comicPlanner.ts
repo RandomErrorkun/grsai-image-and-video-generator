@@ -5,11 +5,13 @@
 import {
   buildChatRequest,
   CHAT_TIMEOUT_SECS,
+  CONNECT_TIMEOUT_SECS,
   normalizeChatMessages,
   parseChatResponse,
   type ApiSettings,
   type HttpRequest,
   type HttpOutcome,
+  type HttpTimeouts,
   type LocalFiles,
 } from "./api";
 import { pyInt, pySplitLines, pyStr } from "./py";
@@ -296,7 +298,11 @@ export interface CustomChatConfig {
 }
 
 /** 构造自定义对话服务的 /models 请求，用于取可用模型列表和测连通性。 */
-export function buildModelsListRequest(baseUrl: string, apiKey: string): HttpRequest {
+export function buildModelsListRequest(
+  baseUrl: string,
+  apiKey: string,
+  timeouts?: HttpTimeouts,
+): HttpRequest {
   const base = baseUrl.trim().replace(/\/+$/, "");
   const headers: Record<string, string> = {};
   if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
@@ -304,8 +310,8 @@ export function buildModelsListRequest(baseUrl: string, apiKey: string): HttpReq
     method: "GET",
     url: `${base}/models`,
     headers,
-    connectTimeoutSecs: 15,
-    readTimeoutSecs: 30,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? 15,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? 30,
     proxyScope: "custom_llm",
   };
 }
@@ -348,12 +354,15 @@ export interface PlanComicDeps {
   sendChat(request: HttpRequest): Promise<HttpOutcome>;
   /** 可选的自定义 OpenAI 兼容对话接口；baseUrl 非空时覆盖默认的 Grsai 中转。 */
   customChat?: CustomChatConfig | null;
+  /** 可选超时设置。 */
+  timeouts?: HttpTimeouts;
 }
 
 function buildCustomChatRequest(
   custom: CustomChatConfig,
   fallbackModel: string,
   normalizedMessages: unknown[],
+  timeouts?: HttpTimeouts,
 ): HttpRequest {
   const base = custom.baseUrl.trim().replace(/\/+$/, "");
   const rawEndpoint = custom.endpoint.trim();
@@ -384,8 +393,8 @@ function buildCustomChatRequest(
     url: `${base}${endpoint}`,
     headers,
     body: JSON.stringify(payload),
-    connectTimeoutSecs: CHAT_TIMEOUT_SECS,
-    readTimeoutSecs: CHAT_TIMEOUT_SECS,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? CONNECT_TIMEOUT_SECS,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? CHAT_TIMEOUT_SECS,
     proxyScope: "custom_llm",
   };
 }
@@ -415,8 +424,8 @@ export async function planComic(
     // 消息里的本地参考图要先转成 data URI，与 chat_completion 的做法一致
     const request =
       deps.customChat && deps.customChat.baseUrl.trim()
-        ? buildCustomChatRequest(deps.customChat, input.storyModel, normalized)
-        : buildChatRequest(input.storyModel, normalized, { stream: false, temperature: 0.8 }, deps.settings);
+        ? buildCustomChatRequest(deps.customChat, input.storyModel, normalized, deps.timeouts)
+        : buildChatRequest(input.storyModel, normalized, { stream: false, temperature: 0.8 }, deps.settings, deps.timeouts);
     const outcome = await deps.sendChat(request);
     const response =
       outcome.outcome === "responded"

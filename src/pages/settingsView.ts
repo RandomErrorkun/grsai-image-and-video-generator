@@ -38,7 +38,61 @@ export const HISTORY_ITEMS_RANGE: NumberRange = { min: 1, max: 100 };
 export const FONT_SIZE_RANGE: NumberRange = { min: 1, max: 72 };
 export const UPLOAD_MAX_EDGE_RANGE: NumberRange = { min: 256, max: 16384 };
 export const EXTRACT_MAX_EDGE_RANGE: NumberRange = { min: 256, max: 8192 };
+export const IMAGE_QUALITY_RANGE: NumberRange = { min: 1, max: 100 };
+export const COMPRESS_THRESHOLD_RANGE: NumberRange = { min: 0, max: 102400 };
 export const PROXY_PORT_RANGE: NumberRange = { min: PROXY_PORT_MIN, max: PROXY_PORT_MAX };
+export const TIMEOUT_CONNECT_RANGE: NumberRange = { min: 5, max: 180 };
+export const TIMEOUT_SUBMIT_RANGE: NumberRange = { min: 15, max: 600 };
+export const TIMEOUT_RESULT_RANGE: NumberRange = { min: 5, max: 180 };
+export const TIMEOUT_DOWNLOAD_RANGE: NumberRange = { min: 15, max: 600 };
+export const TIMEOUT_CHAT_RANGE: NumberRange = { min: 15, max: 600 };
+export const TIMEOUT_SITE_RANGE: NumberRange = { min: 5, max: 120 };
+
+export const UPLOAD_OPAQUE_FORMATS = ["jpeg", "webp", "png", "original"] as const;
+export type UploadOpaqueFormat = (typeof UPLOAD_OPAQUE_FORMATS)[number];
+
+export const UPLOAD_TRANSPARENT_FORMATS = ["png", "webp", "original", "jpeg"] as const;
+export type UploadTransparentFormat = (typeof UPLOAD_TRANSPARENT_FORMATS)[number];
+
+export const COMPRESS_THRESHOLD_UNITS = ["KB", "MB"] as const;
+export type CompressThresholdUnit = (typeof COMPRESS_THRESHOLD_UNITS)[number];
+
+export function normalizeOpaqueFormat(value: unknown): UploadOpaqueFormat {
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "jpg") return "jpeg";
+    if ((UPLOAD_OPAQUE_FORMATS as readonly string[]).includes(lower)) {
+      return lower as UploadOpaqueFormat;
+    }
+  }
+  return DEFAULT_CONFIG.image_upload_opaque_format;
+}
+
+export function normalizeTransparentFormat(value: unknown): UploadTransparentFormat {
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "jpg") return "jpeg";
+    if ((UPLOAD_TRANSPARENT_FORMATS as readonly string[]).includes(lower)) {
+      return lower as UploadTransparentFormat;
+    }
+  }
+  return DEFAULT_CONFIG.image_upload_transparent_format;
+}
+
+export function normalizeCompressThresholdUnit(value: unknown): CompressThresholdUnit {
+  if (typeof value === "string") {
+    const upper = value.trim().toUpperCase();
+    if (upper === "KB" || upper === "MB") return upper;
+  }
+  return DEFAULT_CONFIG.image_upload_compress_threshold_unit;
+}
+
+/** 把「阈值数值 + 单位 (KB/MB)」换算成字节数（0 表示始终触发转换）。 */
+export function compressThresholdToBytes(value: number, unit: CompressThresholdUnit): number {
+  const safe = Number.isFinite(value) && value > 0 ? value : 0;
+  const factor = unit === "MB" ? 1024 * 1024 : 1024;
+  return Math.max(0, Math.round(safe * factor));
+}
 
 /** 设置页草稿覆盖的全部配置键；点击「保存设置」时统一写入 grsai_config.json。 */
 export type SettingsDraft = Pick<
@@ -63,9 +117,21 @@ export type SettingsDraft = Pick<
   | "pose_label_area_ratio"
   | "image_resize_upload_max_edge"
   | "image_resize_on_upload"
+  | "image_upload_opaque_format"
+  | "image_upload_transparent_format"
+  | "image_upload_jpeg_quality"
+  | "image_upload_webp_quality"
+  | "image_upload_compress_threshold_value"
+  | "image_upload_compress_threshold_unit"
   | "image_resize_extract_max_edge"
   | "image_resize_on_extract"
   | "image_resize_save_to_input"
+  | "timeout_connect_secs"
+  | "timeout_submit_secs"
+  | "timeout_result_secs"
+  | "timeout_download_secs"
+  | "timeout_chat_secs"
+  | "timeout_site_secs"
   | "proxy_enabled"
   | "proxy_all"
   | "proxy_for_grsai_api"
@@ -191,7 +257,16 @@ export function readSettings(store: SettingsReader): SettingsDraft {
       | "pose_watermark_area_ratio"
       | "pose_label_area_ratio"
       | "image_resize_upload_max_edge"
+      | "image_upload_jpeg_quality"
+      | "image_upload_webp_quality"
+      | "image_upload_compress_threshold_value"
       | "image_resize_extract_max_edge"
+      | "timeout_connect_secs"
+      | "timeout_submit_secs"
+      | "timeout_result_secs"
+      | "timeout_download_secs"
+      | "timeout_chat_secs"
+      | "timeout_site_secs"
       | "proxy_port"
       | "extract_gpu_device_id",
   ) => readNumber(store.get(key, DEFAULT_CONFIG[key]), DEFAULT_CONFIG[key]);
@@ -218,11 +293,32 @@ export function readSettings(store: SettingsReader): SettingsDraft {
     pose_label_area_ratio: number("pose_label_area_ratio"),
     image_resize_upload_max_edge: number("image_resize_upload_max_edge"),
     image_resize_on_upload: Boolean(store.get("image_resize_on_upload", DEFAULT_CONFIG.image_resize_on_upload)),
+    image_upload_opaque_format: normalizeOpaqueFormat(
+      store.get("image_upload_opaque_format", DEFAULT_CONFIG.image_upload_opaque_format),
+    ),
+    image_upload_transparent_format: normalizeTransparentFormat(
+      store.get("image_upload_transparent_format", DEFAULT_CONFIG.image_upload_transparent_format),
+    ),
+    image_upload_jpeg_quality: clampToRange(number("image_upload_jpeg_quality"), IMAGE_QUALITY_RANGE),
+    image_upload_webp_quality: clampToRange(number("image_upload_webp_quality"), IMAGE_QUALITY_RANGE),
+    image_upload_compress_threshold_value: clampDecimalToRange(
+      number("image_upload_compress_threshold_value"),
+      COMPRESS_THRESHOLD_RANGE,
+    ),
+    image_upload_compress_threshold_unit: normalizeCompressThresholdUnit(
+      store.get("image_upload_compress_threshold_unit", DEFAULT_CONFIG.image_upload_compress_threshold_unit),
+    ),
     image_resize_extract_max_edge: number("image_resize_extract_max_edge"),
     image_resize_on_extract: Boolean(store.get("image_resize_on_extract", DEFAULT_CONFIG.image_resize_on_extract)),
     image_resize_save_to_input: Boolean(
       store.get("image_resize_save_to_input", DEFAULT_CONFIG.image_resize_save_to_input),
     ),
+    timeout_connect_secs: number("timeout_connect_secs"),
+    timeout_submit_secs: number("timeout_submit_secs"),
+    timeout_result_secs: number("timeout_result_secs"),
+    timeout_download_secs: number("timeout_download_secs"),
+    timeout_chat_secs: number("timeout_chat_secs"),
+    timeout_site_secs: number("timeout_site_secs"),
     proxy_enabled: Boolean(store.get("proxy_enabled", DEFAULT_CONFIG.proxy_enabled)),
     proxy_all: Boolean(store.get("proxy_all", DEFAULT_CONFIG.proxy_all)),
     proxy_for_grsai_api: Boolean(store.get("proxy_for_grsai_api", DEFAULT_CONFIG.proxy_for_grsai_api)),
@@ -298,9 +394,24 @@ export function settingsToSave(draft: SettingsDraft): SettingsDraft {
     ),
     image_resize_upload_max_edge: clampToRange(draft.image_resize_upload_max_edge, UPLOAD_MAX_EDGE_RANGE),
     image_resize_on_upload: draft.image_resize_on_upload,
+    image_upload_opaque_format: normalizeOpaqueFormat(draft.image_upload_opaque_format),
+    image_upload_transparent_format: normalizeTransparentFormat(draft.image_upload_transparent_format),
+    image_upload_jpeg_quality: clampToRange(draft.image_upload_jpeg_quality, IMAGE_QUALITY_RANGE),
+    image_upload_webp_quality: clampToRange(draft.image_upload_webp_quality, IMAGE_QUALITY_RANGE),
+    image_upload_compress_threshold_value: clampDecimalToRange(
+      draft.image_upload_compress_threshold_value,
+      COMPRESS_THRESHOLD_RANGE,
+    ),
+    image_upload_compress_threshold_unit: normalizeCompressThresholdUnit(draft.image_upload_compress_threshold_unit),
     image_resize_extract_max_edge: clampToRange(draft.image_resize_extract_max_edge, EXTRACT_MAX_EDGE_RANGE),
     image_resize_on_extract: draft.image_resize_on_extract,
     image_resize_save_to_input: draft.image_resize_save_to_input,
+    timeout_connect_secs: clampToRange(draft.timeout_connect_secs, TIMEOUT_CONNECT_RANGE),
+    timeout_submit_secs: clampToRange(draft.timeout_submit_secs, TIMEOUT_SUBMIT_RANGE),
+    timeout_result_secs: clampToRange(draft.timeout_result_secs, TIMEOUT_RESULT_RANGE),
+    timeout_download_secs: clampToRange(draft.timeout_download_secs, TIMEOUT_DOWNLOAD_RANGE),
+    timeout_chat_secs: clampToRange(draft.timeout_chat_secs, TIMEOUT_CHAT_RANGE),
+    timeout_site_secs: clampToRange(draft.timeout_site_secs, TIMEOUT_SITE_RANGE),
     proxy_enabled: draft.proxy_enabled,
     proxy_all: draft.proxy_all,
     proxy_for_grsai_api: draft.proxy_for_grsai_api,

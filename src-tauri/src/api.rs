@@ -28,6 +28,12 @@ use tokio::{io::AsyncWriteExt, sync::Semaphore};
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const MAX_DOWNLOAD_ATTEMPTS: usize = 4;
 const RETRY_DELAYS_MS: [u64; 3] = [600, 1500, 3000];
+/// POST 请求体超过该阈值时强制走 HTTP/1.1，避免多个并发大上传共用同一条 HTTP/2 连接导致流控卡顿或 GOAWAY 连坐。
+const LARGE_POST_HTTP1_THRESHOLD_BYTES: usize = 256 * 1024;
+/// 连接池空闲超时（低于主流 CDN/Nginx/企业 NAT 的 30-60s 静默断连窗口，防止复用死连接）。
+const POOL_IDLE_TIMEOUT_SECS: u64 = 15;
+const TCP_KEEPALIVE_SECS: u64 = 30;
+const HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 15;
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -192,10 +198,21 @@ fn build_client_with_proxy(
     read_timeout_secs: u64,
     proxy_config: &ProxyConfig,
     follow_redirects: bool,
+    http1_only: bool,
 ) -> Result<Client, HttpOutcome> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(connect_timeout_secs))
-        .read_timeout(Duration::from_secs(read_timeout_secs));
+        .read_timeout(Duration::from_secs(read_timeout_secs))
+        .pool_idle_timeout(Duration::from_secs(POOL_IDLE_TIMEOUT_SECS))
+        .tcp_keepalive(Duration::from_secs(TCP_KEEPALIVE_SECS));
+    if http1_only {
+        builder = builder.http1_only();
+    } else {
+        builder = builder
+            .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Duration::from_secs(HTTP2_KEEPALIVE_INTERVAL_SECS))
+            .http2_keep_alive_while_idle(false);
+    }
     if !follow_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
@@ -217,8 +234,8 @@ fn build_client_with_proxy(
 }
 
 pub struct ApiState {
-    /// Keyed by `(connect_timeout_secs, read_timeout_secs, use_custom_proxy)`.
-    clients: Mutex<HashMap<(u64, u64, bool), Client>>,
+    /// Keyed by `(connect_timeout_secs, read_timeout_secs, use_custom_proxy, http1_only)`.
+    clients: Mutex<HashMap<(u64, u64, bool, bool), Client>>,
     /// Global & per-scope proxy configuration.
     proxy: Mutex<ProxyConfig>,
     /// Bounds concurrent large-file downloads across parallel tasks.
@@ -257,6 +274,16 @@ impl ApiState {
         read_timeout_secs: u64,
         scope: &str,
     ) -> Result<Client, HttpOutcome> {
+        self.client_for_scope_ext(connect_timeout_secs, read_timeout_secs, scope, false)
+    }
+
+    pub(crate) fn client_for_scope_ext(
+        &self,
+        connect_timeout_secs: u64,
+        read_timeout_secs: u64,
+        scope: &str,
+        http1_only: bool,
+    ) -> Result<Client, HttpOutcome> {
         let proxy_snapshot = self
             .proxy
             .lock()
@@ -265,7 +292,7 @@ impl ApiState {
             })?
             .clone();
         let use_proxy = proxy_snapshot.should_proxy_scope(scope);
-        let key = (connect_timeout_secs, read_timeout_secs, use_proxy);
+        let key = (connect_timeout_secs, read_timeout_secs, use_proxy, http1_only);
         let mut clients = self.clients.lock().map_err(|_| HttpOutcome::NotSent {
             message: "HTTP client cache is poisoned".to_string(),
         })?;
@@ -277,7 +304,13 @@ impl ApiState {
         } else {
             ProxyConfig::default()
         };
-        let client = build_client_with_proxy(connect_timeout_secs, read_timeout_secs, &effective, true)?;
+        let client = build_client_with_proxy(
+            connect_timeout_secs,
+            read_timeout_secs,
+            &effective,
+            true,
+            http1_only,
+        )?;
         clients.insert(key, client.clone());
         Ok(client)
     }
@@ -300,7 +333,7 @@ impl ApiState {
         } else {
             ProxyConfig::default()
         };
-        build_client_with_proxy(connect_timeout_secs, read_timeout_secs, &effective, false)
+        build_client_with_proxy(connect_timeout_secs, read_timeout_secs, &effective, false, false)
     }
 
     pub(crate) fn client(&self, connect_timeout_secs: u64, read_timeout_secs: u64) -> Result<Client, HttpOutcome> {
@@ -321,16 +354,21 @@ fn describe(error: &reqwest::Error) -> String {
     text
 }
 
+/// HTTP/2 `REFUSED_STREAM`（RFC 7540 §8.1.4）明确保证服务端未处理该流，可安全重试。
+fn is_unprocessed_stream_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("refused_stream") || lower.contains("refused stream before processing")
+}
+
 /// A failure before the server answered. Anything that is not a client-building
 /// or connecting error happened after the request was on the wire.
 fn classify(error: reqwest::Error) -> HttpOutcome {
-    if error.is_builder() || error.is_connect() {
-        HttpOutcome::NotSent {
-            message: describe(&error),
-        }
+    let message = describe(&error);
+    if error.is_builder() || error.is_connect() || is_unprocessed_stream_error(&message) {
+        HttpOutcome::NotSent { message }
     } else {
         HttpOutcome::Unknown {
-            message: describe(&error),
+            message,
             status: error.status().map(|status| status.as_u16()),
         }
     }
@@ -398,7 +436,7 @@ pub async fn api_test_proxy(
     config: ProxyConfig,
     target_url: String,
 ) -> Result<HttpOutcome, String> {
-    let client = match build_client_with_proxy(10, 15, &config, true) {
+    let client = match build_client_with_proxy(10, 15, &config, true, false) {
         Ok(c) => c,
         Err(outcome) => return Ok(outcome),
     };
@@ -502,12 +540,22 @@ async fn request_outcome(
     spec: RequestSpec,
 ) -> Result<HttpOutcome, HttpOutcome> {
     let scope = spec.proxy_scope.as_deref().unwrap_or("grsai_api");
-    let client = state.client_for_scope(spec.connect_timeout_secs, spec.read_timeout_secs, scope)?;
+    let use_http1 = spec.method.eq_ignore_ascii_case("POST")
+        && spec
+            .body
+            .as_deref()
+            .is_some_and(|body| body.len() >= LARGE_POST_HTTP1_THRESHOLD_BYTES);
+    let client = state.client_for_scope_ext(
+        spec.connect_timeout_secs,
+        spec.read_timeout_secs,
+        scope,
+        use_http1,
+    )?;
     let request = build(client, &spec.method, &spec.url, &spec.headers, spec.body)?;
     let response = send(request).await?;
     let status = response.status().as_u16();
     let body = response.text().await.map_err(|error| HttpOutcome::Unknown {
-        message: error.to_string(),
+        message: describe(&error),
         status: Some(status),
     })?;
     Ok(HttpOutcome::Responded { status, body })
@@ -1127,5 +1175,16 @@ mod tests {
             ..ProxyConfig::default()
         };
         assert!(build_reqwest_proxy(&empty_host).is_err());
+    }
+
+    #[test]
+    fn builds_http1_and_http2_clients_and_detects_refused_stream() {
+        let direct = ProxyConfig::default();
+        assert!(build_client_with_proxy(30, 180, &direct, true, true).is_ok());
+        assert!(build_client_with_proxy(30, 30, &direct, true, false).is_ok());
+
+        assert!(is_unprocessed_stream_error("http2 error: stream error received: REFUSED_STREAM"));
+        assert!(is_unprocessed_stream_error("h2: refused stream before processing any application logic"));
+        assert!(!is_unprocessed_stream_error("error sending request: operation timed out"));
     }
 }

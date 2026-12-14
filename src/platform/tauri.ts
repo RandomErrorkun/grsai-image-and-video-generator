@@ -20,7 +20,7 @@ import {
 import { open } from "@tauri-apps/plugin-dialog";
 import { readImage, readText, writeImage as writeClipboardImage } from "@tauri-apps/plugin-clipboard-manager";
 import Database from "@tauri-apps/plugin-sql";
-import { DOWNLOAD_TIMEOUT_SECS, type HttpOutcome, type HttpRequest } from "../core/api";
+import { CONNECT_TIMEOUT_SECS, DOWNLOAD_TIMEOUT_SECS, type HttpOutcome, type HttpRequest } from "../core/api";
 import { CONFIG_FILE_NAME, type ConfigStorage } from "../core/config";
 import type { DepthExtractResult, Pose2DExtractResult, Pose3DExtractResult } from "../core/extractTypes";
 import type { SqlExecutor } from "../core/history";
@@ -212,14 +212,14 @@ export const tauriPlatform: Platform = {
 
   http: {
     request: (request: HttpRequest) => invokeHttp("api_request", request, requestLabel(request)),
-    download: (url, destPath) =>
+    download: (url, destPath, timeouts) =>
       invokeHttp(
         "api_download",
         {
           url,
           headers: {},
-          connectTimeoutSecs: DOWNLOAD_TIMEOUT_SECS,
-          readTimeoutSecs: DOWNLOAD_TIMEOUT_SECS,
+          connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? CONNECT_TIMEOUT_SECS,
+          readTimeoutSecs: timeouts?.readTimeoutSecs ?? DOWNLOAD_TIMEOUT_SECS,
           destPath,
         },
         // 结果地址带签名，不记；只记落盘路径
@@ -396,25 +396,29 @@ export const tauriPlatform: Platform = {
   },
 
   imageProc: {
-    async resizeForUpload(path: string, maxEdge: number, saveToInput = false): Promise<ResizedImageResult> {
+    async resizeForUpload(path: string, maxEdge: number, saveToInput = false, options): Promise<ResizedImageResult> {
       const raw = await invoke<{
         path: string;
-        bytes: number[];
+        dataUri: string;
         mime: string;
+        byteLen: number;
         width: number;
         height: number;
         resized: boolean;
-      }>("resize_image_for_upload", { path, maxEdge, dataDir, saveToInput });
-      if (saveToInput && raw.resized && raw.path) {
+        reencoded: boolean;
+      }>("resize_image_for_upload", { path, maxEdge, dataDir, saveToInput, options });
+      if (saveToInput && (raw.resized || raw.reencoded) && raw.path) {
         await invoke<void>("allow_paths", { paths: [raw.path], recursive: false }).catch(() => {});
       }
       return {
         path: raw.path,
-        bytes: new Uint8Array(raw.bytes),
+        dataUri: raw.dataUri,
         mime: raw.mime,
+        byteLen: raw.byteLen,
         width: raw.width,
         height: raw.height,
         resized: raw.resized,
+        reencoded: raw.reencoded,
       };
     },
   },

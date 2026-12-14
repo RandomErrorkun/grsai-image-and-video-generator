@@ -5,7 +5,7 @@
  * 服务端 TTFB 减半；同时保留对完整 HTML（escaped RSC 与 <h4> 卡片）的兜底解析。
  * 纯函数实现，不碰网络与磁盘。
  */
-import type { HttpRequest } from "./api";
+import { SITE_TIMEOUT_SECS, type HttpRequest, type HttpTimeouts } from "./api";
 
 export const DEFAULT_GRSAI_SITE_URL = "grsai.ai";
 export const GRSAI_MODELS_URL = "https://grsai.ai/zh/models";
@@ -71,7 +71,7 @@ export interface ResolvedModelAvailability {
  * 构造拉取 Grsai 公开模型页的 GET 请求（无需登录与 API Key）。
  * 携带 `RSC: 1` 请求 Next.js 轻量 flight 数据流，避免服务端拼装 250 KB 完整 HTML。
  */
-export function buildModelsPageRequest(siteUrl?: unknown): HttpRequest {
+export function buildModelsPageRequest(siteUrl?: unknown, timeouts?: HttpTimeouts): HttpRequest {
   const origin = resolveGrsaiSiteOrigin(siteUrl);
   return {
     method: "GET",
@@ -81,8 +81,8 @@ export function buildModelsPageRequest(siteUrl?: unknown): HttpRequest {
       RSC: "1",
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     },
-    connectTimeoutSecs: 15,
-    readTimeoutSecs: 20,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? 15,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? SITE_TIMEOUT_SECS,
     proxyScope: "grsai_site",
   };
 }
@@ -105,7 +105,11 @@ export interface OfficialAnnouncement {
 }
 
 /** 构造拉取 Grsai 官方公告页的 GET 请求（SSR HTML 包含全部公告卡片）。 */
-export function buildAnnouncementsPageRequest(siteUrl?: unknown, language: "en" | "zh" = "zh"): HttpRequest {
+export function buildAnnouncementsPageRequest(
+  siteUrl?: unknown,
+  language: "en" | "zh" = "zh",
+  timeouts?: HttpTimeouts,
+): HttpRequest {
   const origin = resolveGrsaiSiteOrigin(siteUrl);
   const locale = language === "en" ? "en" : "zh";
   return {
@@ -115,8 +119,8 @@ export function buildAnnouncementsPageRequest(siteUrl?: unknown, language: "en" 
       Accept: "text/html,application/xhtml+xml",
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     },
-    connectTimeoutSecs: 15,
-    readTimeoutSecs: 25,
+    connectTimeoutSecs: timeouts?.connectTimeoutSecs ?? 15,
+    readTimeoutSecs: timeouts?.readTimeoutSecs ?? SITE_TIMEOUT_SECS,
     proxyScope: "grsai_site",
   };
 }

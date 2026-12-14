@@ -2,6 +2,27 @@
 
 All notable changes to **Grsai Image and Video Generator** are documented in this file.
 
+## [0.3.6] - 2026-12-15
+
+### Added
+- **Lossy & lossless WebP upload encoding (`zenwebp`) and configurable upload format/compression**:
+  - Added pure-Rust `zenwebp` encoding supporting both lossy WebP (quality 1–99) and true lossless WebP (quality 100), including full alpha channel support for transparent reference images.
+  - Added pixel-level transparency inspection (`has_actual_transparency`) so opaque RGBA PNGs/screenshots are handled as opaque images rather than lossless PNGs.
+  - Exposed full upload encoding controls in **Settings → Image Resizing**: separate output formats for opaque and transparent images (default **95% WebP** for both; supports `WebP`, `JPEG`, `PNG`, and `Keep Original`), conditional JPEG/WebP quality sliders (WebP `100` displays `100 (Lossless)`), and a file-size compression threshold (`value + KB/MB`, default `1 MB`; `0` forces conversion on all files, while non-zero size-triggered compression automatically keeps the original web-safe file if re-encoding would be larger).
+  - Eliminated 4× Tauri JSON IPC `Vec<u8>` serialization overhead by returning ready-to-use `data:` URIs directly from Rust and deduplicating concurrent burst uploads of identical reference images.
+- **Configurable Timeouts sub-page (**Settings → Timeouts**)**:
+  - Exposed 6 live-applied network timeout settings: connection timeout (default `30s`), task submission timeout (raised from `60s` to `180s`), status polling timeout (`30s`), result download timeout (`120s`), chat / comic planning timeout (`120s`), and website sync timeout (`25s`).
+- **Task & History error observability**:
+  - Clicking a failed task card's status line or right-clicking it now opens a full **Task Error Details** dialog with selectable text and one-click clipboard copy, even for pre-history submission failures.
+  - Expanded API error/refusal extraction (`extractApiErrorMessage`) to preserve full server messages from `error`, `error_message`, `msg`, `message`, `detail`, `reason`, `text`, `content`, and `results[]` text refusals into SQLite `history_tasks`.
+  - **History Details** now displays full, scrollable, copyable error information for both `failed` and `violation` tasks (removing the 500-character truncation), and History list rows show an inline clickable failure/violation preview.
+
+### Fixed
+- **Large upload timeout & connection-pool resilience (`api.rs`)**:
+  - Hardened `reqwest` clients with `pool_idle_timeout(15s)`, `tcp_keepalive(30s)`, `http2_adaptive_window(true)`, and `http2_keep_alive_interval(15s)` to prevent reusing half-closed pooled sockets dropped by NAT/firewalls/gateways.
+  - Routed large `POST` payloads (`≥ 256 KiB`) over dedicated HTTP/1.1 connections to prevent parallel reference-media uploads from contending on a single multiplexed HTTP/2 stream or failing together on `GOAWAY`.
+  - Classified RFC 7540 HTTP/2 `REFUSED_STREAM` errors as `NotSent` (safe to auto-retry) and preserved full error source chains when reading response bodies.
+
 ## [0.3.5] - 2026-12-13
 
 ### Added

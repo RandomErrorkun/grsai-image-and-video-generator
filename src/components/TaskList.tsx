@@ -4,13 +4,23 @@
  * 源项目里写死英文的文字（Retry、Regenerate New Image）照旧保持英文。
  */
 import { useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
-import { Button, Tooltip } from "@fluentui/react-components";
-import { ArrowSync20Regular } from "@fluentui/react-icons";
+import {
+  Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Tooltip,
+} from "@fluentui/react-components";
+import { ArrowSync20Regular, Copy20Regular } from "@fluentui/react-icons";
 import { useTaskCards } from "../hooks/useTaskList";
 import { useTr } from "../hooks/useLanguage";
 import { platform } from "../platform";
 import { runAsync } from "../platform/async";
 import { MediaThumb } from "./MediaThumb";
+import { notice } from "./Notice";
 import { openPreview, openPreviewGallery } from "../state/preview";
 import { MODERATION_FAILURE_REASONS, taskStatusText, type TaskCard, type TaskList as TaskListModel } from "../state/taskList";
 import "./TaskList.css";
@@ -22,19 +32,93 @@ interface TaskListViewProps {
   className?: string;
 }
 
+function formatCardErrorText(
+  card: TaskCard,
+  translate: (key: string, kwargs?: Record<string, unknown>) => string,
+): string {
+  const lines = [
+    `Task #${card.index} (${card.spec.model})`,
+    ...(card.taskId ? [`Task ID: ${card.taskId}`] : []),
+    ...(card.failureReason ? [`Failure Reason: ${card.failureReason}`] : []),
+    ...(card.delivery ? [`Delivery: ${card.delivery}`] : []),
+    `Error: ${card.error ?? ""}`,
+    ...(card.delivery === "unknown" ? [`Note: ${translate("task.delivery_unknown")}`] : []),
+  ];
+  return lines.join("\n");
+}
+
 export function TaskListView({ list, onRegenerate, className }: TaskListViewProps) {
+  const t = useTr();
   const cards = useTaskCards(list);
+  const [inspectCard, setInspectCard] = useState<TaskCard | null>(null);
+
+  const copyCardError = async (card: TaskCard) => {
+    const text = formatCardErrorText(card, t);
+    try {
+      await navigator.clipboard.writeText(text);
+      notice("success", t("common.success"), t("task.error_copied"));
+    } catch {
+      notice("info", t("common.info"), text);
+    }
+  };
+
   return (
-    <div className={className ? `task-list ${className}` : "task-list"} role="list">
-      {cards.map((card) => (
-        <TaskCardView
-          key={card.index}
-          card={card}
-          onRetry={() => list.retry(card.index)}
-          onRegenerate={() => onRegenerate(card)}
-        />
-      ))}
-    </div>
+    <>
+      <div className={className ? `task-list ${className}` : "task-list"} role="list">
+        {cards.map((card) => (
+          <TaskCardView
+            key={card.index}
+            card={card}
+            onRetry={() => list.retry(card.index)}
+            onRegenerate={() => onRegenerate(card)}
+            onInspectError={() => setInspectCard(card)}
+            onCopyError={() => runAsync(copyCardError(card))}
+          />
+        ))}
+      </div>
+      <Dialog
+        open={inspectCard !== null}
+        onOpenChange={(_event, data) => {
+          if (!data.open) setInspectCard(null);
+        }}
+      >
+        <DialogSurface className="task-error-dialog">
+          <DialogBody>
+            <DialogTitle>{t("task.error_dialog_title")}</DialogTitle>
+            {inspectCard ? (
+              <DialogContent className="task-error-dialog__content">
+                <div className="task-error-dialog__meta">
+                  <span>{`#${inspectCard.index} · ${inspectCard.spec.model}`}</span>
+                  {inspectCard.taskId ? <span className="task-error-dialog__mono">{inspectCard.taskId}</span> : null}
+                </div>
+                {inspectCard.failureReason ? (
+                  <div className="task-error-dialog__reason">{inspectCard.failureReason}</div>
+                ) : null}
+                <pre className="task-error-dialog__message">{inspectCard.error ?? ""}</pre>
+                {inspectCard.delivery === "unknown" ? (
+                  <p className="task-error-dialog__note">{t("task.delivery_unknown")}</p>
+                ) : null}
+                <div className="task-error-dialog__prompt">{inspectCard.prompt}</div>
+              </DialogContent>
+            ) : null}
+            <DialogActions>
+              {inspectCard ? (
+                <Button
+                  appearance="secondary"
+                  icon={<Copy20Regular />}
+                  onClick={() => runAsync(copyCardError(inspectCard))}
+                >
+                  {t("task.copy_error")}
+                </Button>
+              ) : null}
+              <Button appearance="primary" onClick={() => setInspectCard(null)}>
+                {t("history.close")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
   );
 }
 
@@ -165,10 +249,13 @@ interface TaskCardViewProps {
   card: TaskCard;
   onRetry(): void;
   onRegenerate(): void;
+  onInspectError(): void;
+  onCopyError(): void;
 }
 
-function TaskCardView({ card, onRetry, onRegenerate }: TaskCardViewProps) {
+function TaskCardView({ card, onRetry, onRegenerate, onInspectError, onCopyError }: TaskCardViewProps) {
   const t = useTr();
+  const [failMenu, setFailMenu] = useState<{ x: number; y: number } | null>(null);
   const tone = card.status === "succeeded" ? "success" : card.status === "failed" ? "failed" : "normal";
   const isViolation =
     card.status === "failed" && card.failureReason !== null && MODERATION_FAILURE_REASONS.has(card.failureReason);
@@ -187,8 +274,28 @@ function TaskCardView({ card, onRetry, onRegenerate }: TaskCardViewProps) {
       : statusText;
   const reason = card.error ?? "";
 
+  useEffect(() => {
+    if (!failMenu) return;
+    const close = () => setFailMenu(null);
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [failMenu]);
+
   return (
-    <div className={`task-card task-card--${tone}`} role="listitem" title={card.prompt}>
+    <div
+      className={`task-card task-card--${tone}`}
+      role="listitem"
+      title={card.prompt}
+      onContextMenu={(event) => {
+        if (card.status !== "failed") return;
+        event.preventDefault();
+        setFailMenu({ x: event.clientX, y: event.clientY });
+      }}
+    >
       <span className="task-card__index">#{card.index}</span>
       <div className="task-card__stack">
         {card.status === "succeeded" ? (
@@ -209,13 +316,66 @@ function TaskCardView({ card, onRetry, onRegenerate }: TaskCardViewProps) {
       </div>
       <div className="task-card__body">
         <span className={`task-card__tag task-card__tag--${tagKind}`}>{t(`task.tag.${tagKind}`)}</span>
-        <span
-          className="task-card__status"
-          title={card.taskId ? `Task ${card.taskId} — ${lineText}` : lineText}
-        >
-          {lineText}
-        </span>
+        {card.status === "failed" ? (
+          <button
+            type="button"
+            className="task-card__status task-card__status--failed"
+            title={card.taskId ? `Task ${card.taskId} — ${lineText}` : lineText}
+            onClick={onInspectError}
+          >
+            {lineText}
+          </button>
+        ) : (
+          <span
+            className="task-card__status"
+            title={card.taskId ? `Task ${card.taskId} — ${lineText}` : lineText}
+          >
+            {lineText}
+          </span>
+        )}
       </div>
+      {failMenu ? (
+        <div
+          className="task-card__menu"
+          role="menu"
+          style={{ left: failMenu.x, top: failMenu.y } as CSSProperties}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="task-card__menu-item"
+            onClick={() => {
+              setFailMenu(null);
+              onInspectError();
+            }}
+          >
+            {t("task.view_error_details")}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="task-card__menu-item"
+            onClick={() => {
+              setFailMenu(null);
+              onCopyError();
+            }}
+          >
+            {t("task.copy_error")}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="task-card__menu-item"
+            onClick={() => {
+              setFailMenu(null);
+              onRetry();
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@
  * Grsai 官方公告共享内存仓，以及一键同步官网数据（模型 + 公告）的统一入口。
  */
 import { useSyncExternalStore } from "react";
-import type { HttpOutcome, HttpRequest } from "../core/api";
+import type { HttpOutcome, HttpRequest, HttpTimeouts } from "../core/api";
 import { DEFAULT_CONFIG } from "../core/config";
 import {
   buildAnnouncementsPageRequest,
@@ -10,6 +10,7 @@ import {
   type OfficialAnnouncement,
 } from "../core/modelAvailability";
 import { normalizeLanguage } from "../i18n";
+import { TIMEOUT_CONNECT_RANGE, TIMEOUT_SITE_RANGE, clampToRange, readNumber } from "../pages/settingsView";
 import { platform } from "../platform";
 import { cfg } from "./config";
 import { modelAvailability, type RefreshAvailabilityOutcome } from "./modelAvailability";
@@ -34,6 +35,7 @@ export interface AnnouncementsStoreDeps {
   request(request: HttpRequest): Promise<HttpOutcome>;
   siteUrl?(): string;
   language?(): "en" | "zh";
+  timeouts?(): HttpTimeouts;
   now?(): number;
   cooldownMs?: number;
 }
@@ -87,7 +89,7 @@ export function createAnnouncementsStore(deps: AnnouncementsStoreDeps): Announce
 
     const run = (async (): Promise<RefreshAnnouncementsOutcome> => {
       try {
-        const outcome = await deps.request(buildAnnouncementsPageRequest(siteUrl, language));
+        const outcome = await deps.request(buildAnnouncementsPageRequest(siteUrl, language, deps.timeouts?.()));
         if (seq !== requestSeq) return { kind: "in_flight" };
         if (outcome.outcome !== "responded") {
           emit({ ...snapshot, loading: false, error: outcome.message });
@@ -142,6 +144,16 @@ export const officialAnnouncements = createAnnouncementsStore({
   request: (request) => platform.http.request(request),
   siteUrl: () => String(cfg.get("grsai_site_url", DEFAULT_CONFIG.grsai_site_url) || DEFAULT_CONFIG.grsai_site_url),
   language: () => normalizeLanguage(cfg.get("language", "en")),
+  timeouts: () => ({
+    connectTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_connect_secs", DEFAULT_CONFIG.timeout_connect_secs), DEFAULT_CONFIG.timeout_connect_secs),
+      TIMEOUT_CONNECT_RANGE,
+    ),
+    readTimeoutSecs: clampToRange(
+      readNumber(cfg.get("timeout_site_secs", DEFAULT_CONFIG.timeout_site_secs), DEFAULT_CONFIG.timeout_site_secs),
+      TIMEOUT_SITE_RANGE,
+    ),
+  }),
 });
 
 export function useAnnouncements(): AnnouncementsSnapshot {

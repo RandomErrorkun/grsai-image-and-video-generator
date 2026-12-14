@@ -16,6 +16,7 @@ import {
   ArrowSync20Regular,
   ArrowUpload20Regular,
   ChevronRight20Regular,
+  Clock20Regular,
   Color20Regular,
   Copy20Regular,
   Delete20Regular,
@@ -78,15 +79,26 @@ import { resolveOutputFolder } from "../state/services";
 import { normalizeAccentColor } from "../theme";
 import {
   ACCENT_PALETTE_IDS,
+  COMPRESS_THRESHOLD_RANGE,
+  COMPRESS_THRESHOLD_UNITS,
   EMPTY_CUSTOM_CHAT_CONFIG,
   EXTRACT_MAX_EDGE_RANGE,
   FONT_FAMILIES,
   FONT_SIZE_RANGE,
   HISTORY_ITEMS_RANGE,
+  IMAGE_QUALITY_RANGE,
   MAX_RETRIES_RANGE,
   PROXY_PORT_RANGE,
   SUBMIT_CONCURRENCY_RANGE,
+  TIMEOUT_CHAT_RANGE,
+  TIMEOUT_CONNECT_RANGE,
+  TIMEOUT_DOWNLOAD_RANGE,
+  TIMEOUT_RESULT_RANGE,
+  TIMEOUT_SITE_RANGE,
+  TIMEOUT_SUBMIT_RANGE,
   UPLOAD_MAX_EDGE_RANGE,
+  UPLOAD_OPAQUE_FORMATS,
+  UPLOAD_TRANSPARENT_FORMATS,
   accentPaletteHasSearch,
   clampDecimalToRange,
   clampToRange,
@@ -95,6 +107,9 @@ import {
   extractionRuntimeChanged,
   filterAccentSwatches,
   getAccentPaletteEntries,
+  normalizeCompressThresholdUnit,
+  normalizeOpaqueFormat,
+  normalizeTransparentFormat,
   parseDecimalInput,
   parseDigits,
   readSettings,
@@ -118,9 +133,23 @@ const SUB_SECTION_KEYS: Readonly<Record<SettingsSubSection, readonly (keyof Sett
   image_resize: [
     "image_resize_on_upload",
     "image_resize_upload_max_edge",
+    "image_upload_opaque_format",
+    "image_upload_transparent_format",
+    "image_upload_jpeg_quality",
+    "image_upload_webp_quality",
+    "image_upload_compress_threshold_value",
+    "image_upload_compress_threshold_unit",
     "image_resize_on_extract",
     "image_resize_extract_max_edge",
     "image_resize_save_to_input",
+  ],
+  timeouts: [
+    "timeout_connect_secs",
+    "timeout_submit_secs",
+    "timeout_result_secs",
+    "timeout_download_secs",
+    "timeout_chat_secs",
+    "timeout_site_secs",
   ],
   proxy: [
     "proxy_enabled",
@@ -183,8 +212,9 @@ function SliderField({
   range,
   defaultValue,
   fixedValueWidth,
+  valueLabel,
   onChange,
-}: NumberRangeFieldProps & { defaultValue?: number; fixedValueWidth?: boolean }) {
+}: NumberRangeFieldProps & { defaultValue?: number; fixedValueWidth?: boolean; valueLabel?: string }) {
   return (
     <div
       className="settings-slider"
@@ -192,7 +222,9 @@ function SliderField({
         if (defaultValue !== undefined) onChange(defaultValue);
       }}
     >
-      <span className={fixedValueWidth ? "settings-slider__value settings-slider__value--fixed" : "settings-slider__value"}>{value}</span>
+      <span className={fixedValueWidth ? "settings-slider__value settings-slider__value--fixed" : "settings-slider__value"}>
+        {valueLabel ?? value}
+      </span>
       <Slider
         className="settings-slider__track"
         aria-label={label}
@@ -270,6 +302,9 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
   const [fontSizeText, setFontSizeText] = useState(() => String(draft.text_font_size));
   const [watermarkRatioText, setWatermarkRatioText] = useState(() => String(draft.pose_watermark_area_ratio));
   const [labelRatioText, setLabelRatioText] = useState(() => String(draft.pose_label_area_ratio));
+  const [compressThresholdText, setCompressThresholdText] = useState(() =>
+    String(draft.image_upload_compress_threshold_value),
+  );
   const accent = normalizeAccentColor(draft.accent_color) ?? DEFAULT_CONFIG.accent_color.toLowerCase();
   const [accentPaletteId, setAccentPaletteId] = useState<AccentPaletteId>(() => detectAccentPalette(accent).paletteId);
   const [accentSearch, setAccentSearch] = useState("");
@@ -316,6 +351,7 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
     setFontSizeText(String(fresh.text_font_size));
     setWatermarkRatioText(String(fresh.pose_watermark_area_ratio));
     setLabelRatioText(String(fresh.pose_label_area_ratio));
+    setCompressThresholdText(String(fresh.image_upload_compress_threshold_value));
     setAccentPaletteId(detected.paletteId);
     setAccentSearch("");
     setAccentHexInput(freshAccent.toUpperCase());
@@ -342,6 +378,7 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
       setFontSizeText(String(fresh.text_font_size));
       setWatermarkRatioText(String(fresh.pose_watermark_area_ratio));
       setLabelRatioText(String(fresh.pose_label_area_ratio));
+      setCompressThresholdText(String(fresh.image_upload_compress_threshold_value));
       setAccentPaletteId(detected.paletteId);
       setAccentHexInput(freshAccent.toUpperCase());
       setSelectedSwatchName(detected.paletteId !== "classic" ? (detected.match?.name ?? null) : null);
@@ -353,6 +390,7 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
     () =>
       subscribeSettingsSectionRequest((section) => {
         setSubDraft({ ...draftRef.current });
+        setCompressThresholdText(String(draftRef.current.image_upload_compress_threshold_value));
         setSubDirty(false);
         setActiveSub(section);
         if (section === "local_models") {
@@ -423,6 +461,7 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
   const openSubSection = (section: SettingsSubSection) => {
     savedScrollTopRef.current = mainScrollRef.current?.scrollTop ?? 0;
     setSubDraft({ ...draft });
+    setCompressThresholdText(String(draft.image_upload_compress_threshold_value));
     setSubDirty(false);
     setActiveSub(section);
     if (section === "local_models") {
@@ -440,6 +479,11 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
   const confirmSubSection = () => {
     if (!activeSub) return;
     const keys = SUB_SECTION_KEYS[activeSub];
+    const parsedThreshold = activeSub === "image_resize" ? parseDecimalInput(compressThresholdText) : null;
+    const effectiveThreshold =
+      parsedThreshold !== null
+        ? clampDecimalToRange(parsedThreshold, COMPRESS_THRESHOLD_RANGE)
+        : clampDecimalToRange(subDraft.image_upload_compress_threshold_value, COMPRESS_THRESHOLD_RANGE);
     // 仅在退出「提取相关」子页时校验显卡序号，避免在其他子页误改 extract_gpu_device_id 或误触发未保存提醒
     const normalizedGpuId = effectiveGpuDeviceId(subDraft.extract_gpu_device_id, gpuAdapters);
     const gpuIdChanged =
@@ -449,7 +493,11 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
       for (const key of keys) {
         (next as Record<string, unknown>)[key] = subDraft[key];
       }
-      return gpuIdChanged ? { ...next, extract_gpu_device_id: normalizedGpuId } : next;
+      return {
+        ...next,
+        ...(activeSub === "image_resize" ? { image_upload_compress_threshold_value: effectiveThreshold } : {}),
+        ...(gpuIdChanged ? { extract_gpu_device_id: normalizedGpuId } : {}),
+      };
     });
     if (subDirty || gpuIdChanged) {
       setDirty(true);
@@ -538,7 +586,12 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
     }
     setFetchingModels(true);
     try {
-      const outcome = await platform.http.request(buildModelsListRequest(baseUrl, subDraft.comic_custom_chat_api_key));
+      const outcome = await platform.http.request(
+        buildModelsListRequest(baseUrl, subDraft.comic_custom_chat_api_key, {
+          connectTimeoutSecs: draft.timeout_connect_secs,
+          readTimeoutSecs: draft.timeout_result_secs,
+        }),
+      );
       if (outcome.outcome !== "responded") {
         notice("warning", t("common.warning"), outcome.message);
         return;
@@ -639,6 +692,7 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
     setFontSizeText(String(saved.text_font_size));
     setWatermarkRatioText(String(saved.pose_watermark_area_ratio));
     setLabelRatioText(String(saved.pose_label_area_ratio));
+    setCompressThresholdText(String(saved.image_upload_compress_threshold_value));
     const savedLang = normalizeLanguage(saved.language);
     notice("success", translate(savedLang, "settings.saved_title"), translate(savedLang, "settings.saved_content"));
     if (resolveGrsaiSiteOrigin(saved.grsai_site_url) !== previousOrigin) {
@@ -655,11 +709,18 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
 
   const resizeSummary = t("settings.sub.summary.resize", {
     upload: draft.image_resize_on_upload
-      ? t("settings.sub.summary.resize_on", { max: draft.image_resize_upload_max_edge })
+      ? `${t("settings.sub.summary.resize_on", { max: draft.image_resize_upload_max_edge })} (${draft.image_upload_opaque_format.toUpperCase()}/${draft.image_upload_transparent_format.toUpperCase()})`
       : t("settings.sub.summary.resize_off"),
     extract: draft.image_resize_on_extract
       ? t("settings.sub.summary.resize_on", { max: draft.image_resize_extract_max_edge })
       : t("settings.sub.summary.resize_off"),
+  });
+
+  const timeoutsSummary = t("settings.sub.summary.timeouts", {
+    connect: draft.timeout_connect_secs,
+    submit: draft.timeout_submit_secs,
+    result: draft.timeout_result_secs,
+    download: draft.timeout_download_secs,
   });
 
   const proxySummary = draft.proxy_enabled
@@ -719,9 +780,11 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
         ? "settings.comic_chat"
         : activeSub === "image_resize"
           ? "settings.image_resize"
-          : activeSub === "proxy"
-            ? "settings.proxy"
-            : "settings.models";
+          : activeSub === "timeouts"
+            ? "settings.timeouts"
+            : activeSub === "proxy"
+              ? "settings.proxy"
+              : "settings.models";
 
     return (
       <div className="page settings-page settings-page--sub">
@@ -896,6 +959,120 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
               </SettingCard>
               <SettingCard
                 icon={Image20Regular}
+                title={t("settings.image_resize.opaque_format.title")}
+                content={t("settings.image_resize.opaque_format.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.image_upload_opaque_format}
+                  options={UPLOAD_OPAQUE_FORMATS.map((fmt) => ({
+                    value: fmt,
+                    label: t(`settings.image_resize.format.${fmt}`),
+                  }))}
+                  ariaLabel={t("settings.image_resize.opaque_format.title")}
+                  onChange={(value) => updateSub("image_upload_opaque_format", normalizeOpaqueFormat(value))}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.image_resize.transparent_format.title")}
+                content={t("settings.image_resize.transparent_format.content")}
+              >
+                <FluentSelect
+                  className="settings-card__select"
+                  value={subDraft.image_upload_transparent_format}
+                  options={UPLOAD_TRANSPARENT_FORMATS.map((fmt) => ({
+                    value: fmt,
+                    label: t(`settings.image_resize.format.${fmt}`),
+                  }))}
+                  ariaLabel={t("settings.image_resize.transparent_format.title")}
+                  onChange={(value) => updateSub("image_upload_transparent_format", normalizeTransparentFormat(value))}
+                />
+              </SettingCard>
+              {subDraft.image_upload_opaque_format === "jpeg" || subDraft.image_upload_transparent_format === "jpeg" ? (
+                <SettingCard
+                  icon={Image20Regular}
+                  title={t("settings.image_resize.jpeg_quality.title")}
+                  content={t("settings.image_resize.jpeg_quality.content")}
+                >
+                  <SliderField
+                    label={t("settings.image_resize.jpeg_quality.title")}
+                    value={subDraft.image_upload_jpeg_quality}
+                    range={IMAGE_QUALITY_RANGE}
+                    defaultValue={DEFAULT_CONFIG.image_upload_jpeg_quality}
+                    onChange={(value) => updateSub("image_upload_jpeg_quality", value)}
+                  />
+                </SettingCard>
+              ) : null}
+              {subDraft.image_upload_opaque_format === "webp" || subDraft.image_upload_transparent_format === "webp" ? (
+                <SettingCard
+                  icon={Image20Regular}
+                  title={t("settings.image_resize.webp_quality.title")}
+                  content={t("settings.image_resize.webp_quality.content")}
+                >
+                  <SliderField
+                    label={t("settings.image_resize.webp_quality.title")}
+                    value={subDraft.image_upload_webp_quality}
+                    range={IMAGE_QUALITY_RANGE}
+                    defaultValue={DEFAULT_CONFIG.image_upload_webp_quality}
+                    valueLabel={
+                      subDraft.image_upload_webp_quality >= 100
+                        ? t("settings.image_resize.webp_lossless_badge")
+                        : String(subDraft.image_upload_webp_quality)
+                    }
+                    onChange={(value) => updateSub("image_upload_webp_quality", value)}
+                  />
+                </SettingCard>
+              ) : null}
+              <SettingCard
+                icon={Image20Regular}
+                title={t("settings.image_resize.compress_threshold.title")}
+                content={t("settings.image_resize.compress_threshold.content")}
+              >
+                <div className="settings-threshold-control">
+                  <Input
+                    className="settings-threshold-control__input"
+                    type="text"
+                    inputMode="decimal"
+                    aria-label={t("settings.image_resize.compress_threshold.title")}
+                    placeholder="1"
+                    value={compressThresholdText}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(_event, data) => {
+                      const next = data.value;
+                      if (next === "" || /^\d*\.?\d*$/.test(next)) {
+                        setCompressThresholdText(next);
+                        setSubDirty(true);
+                        const parsed = parseDecimalInput(next);
+                        if (parsed !== null) {
+                          updateSub("image_upload_compress_threshold_value", parsed);
+                        }
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = parseDecimalInput(compressThresholdText);
+                      const clamped = clampDecimalToRange(
+                        parsed ?? subDraft.image_upload_compress_threshold_value,
+                        COMPRESS_THRESHOLD_RANGE,
+                      );
+                      updateSub("image_upload_compress_threshold_value", clamped);
+                      setCompressThresholdText(String(clamped));
+                    }}
+                  />
+                  <FluentSelect
+                    className="settings-threshold-control__unit"
+                    value={subDraft.image_upload_compress_threshold_unit}
+                    options={COMPRESS_THRESHOLD_UNITS}
+                    ariaLabel={t("settings.image_resize.compress_threshold.title")}
+                    onChange={(value) =>
+                      updateSub("image_upload_compress_threshold_unit", normalizeCompressThresholdUnit(value))
+                    }
+                  />
+                </div>
+              </SettingCard>
+              <SettingCard
+                icon={Image20Regular}
                 title={t("settings.image_resize.extract_enabled.title")}
                 content={t("settings.image_resize.extract_enabled.content")}
               >
@@ -926,6 +1103,83 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                   label={t("settings.image_resize.save_to_input.title")}
                   checked={subDraft.image_resize_save_to_input}
                   onChange={(checked) => updateSub("image_resize_save_to_input", checked)}
+                />
+              </SettingCard>
+            </div>
+          ) : null}
+
+          {activeSub === "timeouts" ? (
+            <div className="settings-group__cards">
+              <SettingCard
+                icon={Clock20Regular}
+                title={t("settings.timeouts.connect.title")}
+                content={t("settings.timeouts.connect.content")}
+              >
+                <NumberField
+                  label={t("settings.timeouts.connect.title")}
+                  value={subDraft.timeout_connect_secs}
+                  range={TIMEOUT_CONNECT_RANGE}
+                  onChange={(value) => updateSub("timeout_connect_secs", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Clock20Regular}
+                title={t("settings.timeouts.submit.title")}
+                content={t("settings.timeouts.submit.content")}
+              >
+                <NumberField
+                  label={t("settings.timeouts.submit.title")}
+                  value={subDraft.timeout_submit_secs}
+                  range={TIMEOUT_SUBMIT_RANGE}
+                  onChange={(value) => updateSub("timeout_submit_secs", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Clock20Regular}
+                title={t("settings.timeouts.result.title")}
+                content={t("settings.timeouts.result.content")}
+              >
+                <NumberField
+                  label={t("settings.timeouts.result.title")}
+                  value={subDraft.timeout_result_secs}
+                  range={TIMEOUT_RESULT_RANGE}
+                  onChange={(value) => updateSub("timeout_result_secs", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Clock20Regular}
+                title={t("settings.timeouts.download.title")}
+                content={t("settings.timeouts.download.content")}
+              >
+                <NumberField
+                  label={t("settings.timeouts.download.title")}
+                  value={subDraft.timeout_download_secs}
+                  range={TIMEOUT_DOWNLOAD_RANGE}
+                  onChange={(value) => updateSub("timeout_download_secs", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Clock20Regular}
+                title={t("settings.timeouts.chat.title")}
+                content={t("settings.timeouts.chat.content")}
+              >
+                <NumberField
+                  label={t("settings.timeouts.chat.title")}
+                  value={subDraft.timeout_chat_secs}
+                  range={TIMEOUT_CHAT_RANGE}
+                  onChange={(value) => updateSub("timeout_chat_secs", value)}
+                />
+              </SettingCard>
+              <SettingCard
+                icon={Clock20Regular}
+                title={t("settings.timeouts.site.title")}
+                content={t("settings.timeouts.site.content")}
+              >
+                <NumberField
+                  label={t("settings.timeouts.site.title")}
+                  value={subDraft.timeout_site_secs}
+                  range={TIMEOUT_SITE_RANGE}
+                  onChange={(value) => updateSub("timeout_site_secs", value)}
                 />
               </SettingCard>
             </div>
@@ -1807,6 +2061,16 @@ export default function SettingsPage({ active = true }: SettingsPageProps) {
                 icon={<ChevronRight20Regular />}
                 iconPosition="after"
                 onClick={() => openSubSection("image_resize")}
+              >
+                {t("settings.sub.open")}
+              </Button>
+            </SettingCard>
+            <SettingCard icon={Clock20Regular} title={t("settings.timeouts")} content={timeoutsSummary}>
+              <Button
+                appearance="secondary"
+                icon={<ChevronRight20Regular />}
+                iconPosition="after"
+                onClick={() => openSubSection("timeouts")}
               >
                 {t("settings.sub.open")}
               </Button>

@@ -41,7 +41,7 @@ export type ExtractToPosePayload =
       targets?: ReadonlyArray<PoseAssignTarget>;
     } & ExtractToPosePreview;
 
-export type SettingsSubSection = "comic_chat" | "image_resize" | "proxy" | "local_models";
+export type SettingsSubSection = "comic_chat" | "image_resize" | "timeouts" | "proxy" | "local_models";
 
 type PoseTransferListener = (payload: PoseTransferPayload) => void;
 type ExtractToPoseListener = (payload: ExtractToPosePayload) => void;

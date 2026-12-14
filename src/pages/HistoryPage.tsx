@@ -24,6 +24,7 @@ import {
   ArrowRight20Regular,
   ArrowSync20Regular,
   CheckmarkSquare20Regular,
+  Copy20Regular,
   Delete20Regular,
   Dismiss20Regular,
   Folder20Regular,
@@ -52,7 +53,6 @@ import {
   capitalize,
   clampPage,
   confirmTextKey,
-  errorPreview,
   hasDetailValue,
   hasResult,
   isAudioResult,
@@ -90,9 +90,30 @@ function DetailsContent({
   task: HistoryTask;
   onOpenItem(task: HistoryTask, index: number): void;
 }) {
-  const error = errorPreview(task.error_message);
+  const t = useTr();
+  const fullError = task.error_message?.trim() || "";
+  const showErrorSection =
+    task.status === "failed" ||
+    task.status === "violation" ||
+    Boolean(task.failure_reason) ||
+    Boolean(fullError);
   const fileName = resultFileName(task);
   const items = task.status === "succeeded" ? resultItemsOf(task) : [];
+
+  const copyErrorInfo = async () => {
+    const parts = [
+      ...(task.failure_reason ? [`Reason: ${task.failure_reason}`] : []),
+      ...(fullError ? [fullError] : []),
+    ];
+    const text = parts.join("\n") || pyStr(task.failure_reason);
+    try {
+      await navigator.clipboard.writeText(text);
+      notice("success", t("common.success"), t("history.error_copied"));
+    } catch {
+      notice("info", t("common.info"), text);
+    }
+  };
+
   return (
     <>
       <section className="history-details__section">
@@ -156,22 +177,29 @@ function DetailsContent({
           </DetailRow>
         )}
       </section>
-      {/* 与源项目一致：只有失败任务列出错误信息，违规任务不列 */}
-      {task.status === "failed" ? (
+      {/* 失败与违规任务均展示完整 API 返回原因与文本说明，便于微调提示词 */}
+      {showErrorSection ? (
         <section className="history-details__section">
-          <h4 className="history-details__title">❌ Error Information</h4>
+          <div className="history-details__section-header">
+            <h4 className="history-details__title">❌ Error Information</h4>
+            <Button
+              appearance="subtle"
+              size="small"
+              icon={<Copy20Regular />}
+              onClick={() => runAsync(copyErrorInfo())}
+            >
+              {t("history.copy_error")}
+            </Button>
+          </div>
           <DetailRow label="Failure Reason:" tone="failed">
-            {pyStr(task.failure_reason)}
+            {pyStr(task.failure_reason ?? (task.status === "violation" ? "violation" : null))}
           </DetailRow>
-          {error ? (
+          {fullError ? (
             <>
               <div className="history-details__row">
                 <span className="history-details__label">Details:</span>
               </div>
-              <div className="history-details__error">{error.text}</div>
-              {error.truncated ? (
-                <p className="history-details__note">Error message truncated. Full message available in logs.</p>
-              ) : null}
+              <div className="history-details__error">{fullError}</div>
             </>
           ) : null}
         </section>
@@ -414,6 +442,13 @@ function HistoryItem({
         ? (path ?? fileName)
         : allNames[0] ?? "Null";
   const result = hasResult(task);
+  const failureInlineSummary =
+    task.status === "failed" || task.status === "violation"
+      ? [task.failure_reason, task.error_message]
+          .filter((part): part is string => Boolean(part && part.trim()))
+          .map((part) => part.trim())
+          .join(": ")
+      : "";
   const showThumb = Boolean(task.thumbnail) || result;
   const tone = statusTone(task.status);
 
@@ -453,9 +488,20 @@ function HistoryItem({
         <span className="history-item__line history-item__meta">
           <span className="history-item__time">{task.created_at}</span>
           <span className="history-item__sep" aria-hidden="true">·</span>
-          <span className="history-item__filename" title={fileTitle}>
-            {displayFileName}
-          </span>
+          {failureInlineSummary ? (
+            <button
+              type="button"
+              className="history-item__failure-preview"
+              title={failureInlineSummary}
+              onClick={() => onShowDetails(task)}
+            >
+              {failureInlineSummary}
+            </button>
+          ) : (
+            <span className="history-item__filename" title={fileTitle}>
+              {displayFileName}
+            </span>
+          )}
         </span>
       </div>
       <div className="history-item__side">

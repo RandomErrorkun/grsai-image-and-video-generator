@@ -205,8 +205,8 @@ describe("task lifecycle", () => {
       method: "POST",
       url: "https://example.test/v1/api/generate",
       headers: { "Content-Type": "application/json", Authorization: "Bearer secret-key" },
-      connectTimeoutSecs: 60,
-      readTimeoutSecs: 60,
+      connectTimeoutSecs: 30,
+      readTimeoutSecs: 180,
     });
     expect(JSON.parse(request.body ?? "{}")).toEqual({
       model: "nano-banana-pro",
@@ -246,6 +246,28 @@ describe("task lifecycle", () => {
       refAudios: ["https://ex/a.mp3"],
       firstFrame: "https://ex/f.png",
       lastFrame: null,
+    });
+  });
+
+  it("propagates custom connect, submit, and result timeouts from settings", async () => {
+    const h = harness();
+    h.deps.settings = () => ({
+      apiBaseUrl: "https://example.test/",
+      apiKey: "secret-key",
+      outputFolder: OUTPUT,
+      connectTimeoutSecs: 45,
+      submitTimeoutSecs: 300,
+      resultTimeoutSecs: 55,
+    });
+    h.scripts.query = () => Promise.resolve(succeeded([{ url: "https://cdn/x.png" }]));
+    await h.run();
+    expect(h.state.submitRequests[0]).toMatchObject({
+      connectTimeoutSecs: 45,
+      readTimeoutSecs: 300,
+    });
+    expect(h.state.queries[0]).toMatchObject({
+      connectTimeoutSecs: 45,
+      readTimeoutSecs: 55,
     });
   });
 
@@ -467,9 +489,25 @@ describe("failures", () => {
     expect(h.rows.get(SERVER_ID)).toMatchObject({ status: "failed", failureReason: "output_moderation", errorMessage: "risky" });
 
     const v = harness();
-    v.scripts.query = () => Promise.resolve(taskState({ status: "violation" }));
-    expect(failureOf(await v.run())).toEqual({ type: "failed", reason: "violation", failureReason: "violation" });
-    expect(v.rows.get(SERVER_ID)).toMatchObject({ status: "violation", failureReason: "violation" });
+    v.scripts.query = () =>
+      Promise.resolve(
+        taskState({
+          status: "violation",
+          failure_reason: "input_moderation",
+          msg: "Prompt violates safety policy",
+          results: [{ content: "Cannot depict restricted content" }],
+        }),
+      );
+    expect(failureOf(await v.run())).toEqual({
+      type: "failed",
+      reason: "input_moderation: Prompt violates safety policy\nCannot depict restricted content",
+      failureReason: "input_moderation",
+    });
+    expect(v.rows.get(SERVER_ID)).toMatchObject({
+      status: "violation",
+      failureReason: "input_moderation",
+      errorMessage: "Prompt violates safety policy\nCannot depict restricted content",
+    });
 
     const f = harness();
     f.scripts.query = () => Promise.resolve(taskState({ status: "failed" }));
